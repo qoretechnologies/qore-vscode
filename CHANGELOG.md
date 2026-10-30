@@ -24,10 +24,10 @@
   auto-close quotes in strings and comments (#47).
 - Activates when the workspace contains Qore source files (#48).
 - Unit test scripts run on Node 24; adds `.nvmrc`.
-- Documents the `stopOnEntry` launch setting, which the Qore 3.0 debug adapter supports: with `false`, a launched
-  program runs until it reaches a breakpoint.
-- Adds the `stopAllThreads` launch and attach setting of the Qore 3.0 debug adapter: when a thread stops, the other
-  threads stop, and `Continue` continues them all.
+- A launched program runs until it reaches a breakpoint, as in other debuggers; the `stopOnEntry` launch setting,
+  which the Qore 3.0 debug adapter supports, stops it at its first statement.
+- When a thread stops, all threads stop, and `Continue` continues them all; the `stopAllThreads` launch and attach
+  setting set to `false` stops only the thread that stops.
 
 ## 0.8.4
 

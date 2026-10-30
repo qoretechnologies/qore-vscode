@@ -405,7 +405,6 @@ class QoreConfigurationProvider implements DebugConfigurationProvider {
                 config.name = 'Launch';
                 config.request = 'launch';
                 config.program = '${file}';
-                config.stopOnEntry = true;
             }
         }
         currentConnection = config.connection;

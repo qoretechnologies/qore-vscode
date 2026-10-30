@@ -300,13 +300,13 @@
                             },
                             "stopOnEntry": {
                                 "type": "boolean",
-                                "description": "Automatically stop after launch.",
-                                "default": true
+                                "description": "Stop at the first statement of the program after launch.",
+                                "default": false
                             },
                             "stopAllThreads": {
                                 "type": "boolean",
-                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all.",
-                                "default": false
+                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all; with false, only the thread that stops is stopped.",
+                                "default": true
                             }
                         }
                     },
@@ -374,8 +374,8 @@
                             },
                             "stopAllThreads": {
                                 "type": "boolean",
-                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all.",
-                                "default": false
+                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all; with false, only the thread that stops is stopped.",
+                                "default": true
                             }
                         }
                     }
