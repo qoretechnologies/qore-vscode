@@ -302,6 +302,11 @@
                                 "type": "boolean",
                                 "description": "Automatically stop after launch.",
                                 "default": true
+                            },
+                            "stopAllThreads": {
+                                "type": "boolean",
+                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all.",
+                                "default": false
                             }
                         }
                     },
@@ -366,6 +371,11 @@
                             "respTimeout": {
                                 "type": "integer",
                                 "description": "The timeout to wait for websocket response"
+                            },
+                            "stopAllThreads": {
+                                "type": "boolean",
+                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all.",
+                                "default": false
                             }
                         }
                     }

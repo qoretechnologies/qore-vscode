@@ -148,6 +148,12 @@ A launched program stops at its first statement when `stopOnEntry` is `true`,
 which is the default; with `"stopOnEntry": false`, it runs until it reaches a
 breakpoint or an exception selected in the `Breakpoints` view.
 
+By default, a breakpoint or a pause stops only the thread that reaches it. With
+`"stopAllThreads": true` in a *launch* or *attach* configuration, the other
+threads of the program stop at their next statement and are shown as paused,
+and `Continue` continues all of them; a thread that waits, for example for
+input, stops when it runs again.
+
 The launch file data structure is explained by the following example:
 
 ```
