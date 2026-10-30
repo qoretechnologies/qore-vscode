@@ -144,6 +144,10 @@ menu and click `Start debugging`. When specified program is executed the
 extension is notified, the program interrupted and then user can start stepping
 the code, inspecting stack, variables, etc. To leave program stepping press `F5`.
 
+A launched program stops at its first statement when `stopOnEntry` is `true`,
+which is the default; with `"stopOnEntry": false`, it runs until it reaches a
+breakpoint or an exception selected in the `Breakpoints` view.
+
 The launch file data structure is explained by the following example:
 
 ```
