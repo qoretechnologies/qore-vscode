@@ -298,6 +298,14 @@
                                 "description": "Verbosity level of Debug Adapter Protocol.",
                                 "default": 0
                             },
+                            "args": {
+                                "type": "array",
+                                "description": "The arguments of the program, in ARGV.",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "default": []
+                            },
                             "stopOnEntry": {
                                 "type": "boolean",
                                 "description": "Stop at the first statement of the program after launch.",
