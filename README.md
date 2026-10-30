@@ -40,8 +40,10 @@ QORE_MODULE_DIR=/path/to/qore/build/modules/astparser:/path/to/qore/build/module
 code /path/to/workspace
 ```
 
-Debugging additionally requires `qdbg-vsc-adapter` in `PATH`, beside the extension, or at the path configured by
-`qore.debugAdapter`.
+Debugging additionally requires `qdbg-vsc-adapter`, which is installed with Qore. The extension uses the path
+configured by `qore.debugAdapter`; otherwise it looks for the adapter beside the extension, then beside the Qore
+executable configured by `qore.executable`, so that the adapter of the same Qore installation is used, and then in
+`PATH`.
 
 ## Features
 

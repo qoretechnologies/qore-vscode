@@ -26,6 +26,8 @@
 - Unit test scripts run on Node 24; adds `.nvmrc`.
 - A launched program runs until it reaches a breakpoint, as in other debuggers; the `stopOnEntry` launch setting,
   which the Qore 3.0 debug adapter supports, stops it at its first statement.
+- The debug adapter of the Qore installation of `qore.executable` is used before one found in `PATH`, such as the copy
+  of another installation.
 - When a thread stops, all threads stop, and `Continue` continues them all; the `stopAllThreads` launch and attach
   setting set to `false` stops only the thread that stops.
 

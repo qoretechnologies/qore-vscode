@@ -366,7 +366,9 @@ export async function activate(context: ExtensionContext) {
     }));
 
     // modify debugAdapter to "/qvscdbg-test" and executable to "bash" just in case the adapter silently won't start and check command it log
-    debugAdapter = findScript(context.extensionPath, workspace.getConfiguration("qore").get("debugAdapter") || "qdbg-vsc-adapter");
+    // the adapter of the installation of the configured Qore executable is preferred to one found first in PATH
+    debugAdapter = findScript(context.extensionPath,
+        workspace.getConfiguration("qore").get("debugAdapter") || "qdbg-vsc-adapter", qoreLaunchCfg?.getQoreExec());
 
     // check if debugger can be launched succesfully
     let debuggerOk: boolean = false;
