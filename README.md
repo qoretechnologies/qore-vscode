@@ -128,33 +128,35 @@ If you want to log output of QLS, you can use the following configuration settin
 
 ## Debugging
 
-The sessions are configured in `launch.json` file referenced from `Debug` view.
-The extension implements *qore* debugging type. Debugger can execute Qore script
-in local debug host or attach to a remote *qdbg-server* host.
+Debug sessions are configured in the `launch.json` file of the `Run and Debug`
+view, with the debug type `qore`. A session either starts a Qore script
+(`"request": "launch"`, with the script in `program`), or connects to the
+programs of a debug server started with `qdbg-server` (`"request": "attach"`,
+with the URL of the server, such as `ws://localhost:8001`, in `connection`,
+and the name or number of the program in `program`).
 
-In the first case the `request` value is *launch* and `program` specifies Qore
-script filename. In latter case the `request` value is *attach* and `connection`
-specifies URL to connect to and `program` is program name to be debugged.
+The configurations can ask for these values when a session starts:
+`${command:AskForFilename}` asks for the script of a *launch* configuration,
+and `${command:AskForConnection}` and `${command:AskForProgram}` ask for the
+debug server and the program of an *attach* configuration.
 
-Note that VSCode macros and commands are expanded. The extension implements
-`${command:AskForFilename}` for *launch* case and `${command:AskForConnection}`,
-`${command:AskForProgram}` for *attach* case to specify value when debugging
-session is started.
+To start debugging, select a configuration in the `Run and Debug` view and
+press `F5`. A launched script runs until it reaches a breakpoint or an
+exception selected in the `Breakpoints` view; with `"stopOnEntry": true`, it
+pauses at its first statement. When it pauses, you can step through the code
+and see the call stack and the variables; `F5` continues it. The debug console
+evaluates expressions, and a line that starts with a `qdbg` command, such as
+`thread list`, runs the command.
 
-To start debugging prepare launch file, select a configuration from drop-down
-menu and click `Start debugging`. When specified program is executed the
-extension is notified, the program interrupted and then user can start stepping
-the code, inspecting stack, variables, etc. To leave program stepping press `F5`.
+When a thread pauses at a breakpoint or is paused, the other threads of the
+program pause at their next statement and are shown as paused, and `Continue`
+continues all of them; a thread that waits, for example for input, pauses when
+it runs again. With `"stopAllThreads": false` in a configuration, only the
+thread that pauses is paused.
 
-A launched program runs until it reaches a breakpoint or an exception selected
-in the `Breakpoints` view; with `"stopOnEntry": true`, it stops at its first
-statement.
-
-When a thread stops at a breakpoint or is paused, the other threads of the
-program stop at their next statement and are shown as paused, and `Continue`
-continues all of them; a thread that waits, for example for input, stops when
-it runs again. With `"stopAllThreads": false` in a *launch* or *attach*
-configuration, only the thread that stops is stopped.
+A debug server that requires a token (`qdbg-server -k`) gets it from the
+`headers` of an *attach* configuration:
+`"headers": [{"name": "Authorization", "value": "Bearer <token>"}]`.
 
 The launch file data structure is explained by the following example:
 
@@ -171,7 +173,7 @@ The launch file data structure is explained by the following example:
         {
             "type": "qore",
             "request": "attach",
-            "name": "Ask for conection and program",
+            "name": "Ask for connection and program",
             "connection": "${command:AskForConnection}",
             "program": "${command:AskForProgram}"
         },
