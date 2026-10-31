@@ -140,7 +140,7 @@
                 },
                 "qore.debugAdapter": {
                     "type": "string",
-                    "description": "Path to the Qore VDA adapter (inluding the script file name).",
+                    "description": "Path to the Qore debug adapter script (qdbg-vsc-adapter); without it, the adapter next to the Qore executable is used.",
                     "default": null,
                     "scope": "window"
                 },
@@ -240,7 +240,7 @@
                     },
                     {
                         "label": "Qore Debug: Attach",
-                        "description": "A new configuration for attaching a remote Qore debug server",
+                        "description": "Debug a program of a Qore debug server, such as qdbg-server or Qorus",
                         "body": {
                             "type": "qore",
                             "request": "attach",
@@ -258,49 +258,49 @@
                         "properties": {
                             "program": {
                                 "type": "string",
-                                "description": "Absolute path to a text file.",
+                                "description": "The Qore script to debug.",
                                 "default": "${workspaceFolder}/${command:AskForFilename}"
                             },
                             "logFilename": {
                                 "type": "string",
-                                "description": "Logging filename"
+                                "description": "The log file of the debug adapter."
                             },
                             "appendToLog": {
                                 "type": "boolean",
-                                "description": "Append to log file",
+                                "description": "Add to the log file instead of replacing it.",
                                 "default": false
                             },
                             "fullException": {
                                 "type": "boolean",
-                                "description": "Provide full decription info",
+                                "description": "Show exceptions with all their details, such as their call stacks.",
                                 "default": false
                             },
                             "define": {
                                 "type": "array",
-                                "description": "set the define parse values",
+                                "description": "Parse defines for the program, as NAME or NAME=value.",
                                 "items": {
                                     "type": "string"
                                 }
                             },
                             "parseOptions": {
                                 "type": "array",
-                                "description": "Set parse options, e.g. no-database",
+                                "description": "Parse options for the program, such as no-database.",
                                 "items": {
                                     "type": "string"
                                 }
                             },
                             "timeZone": {
                                 "type": "string",
-                                "description": "set the time zone"
+                                "description": "The time zone of the program, as a region name (such as Europe/Prague) or a UTC offset (such as +01:00)."
                             },
                             "verbosity": {
                                 "type": "integer",
-                                "description": "Verbosity level of Debug Adapter Protocol.",
+                                "description": "How much the debug adapter logs (0: errors only; 1 to 3: more details).",
                                 "default": 0
                             },
                             "args": {
                                 "type": "array",
-                                "description": "The arguments of the program, in ARGV.",
+                                "description": "The arguments of the program (ARGV).",
                                 "items": {
                                     "type": "string"
                                 },
@@ -308,12 +308,12 @@
                             },
                             "stopOnEntry": {
                                 "type": "boolean",
-                                "description": "Stop at the first statement of the program after launch.",
+                                "description": "Pause at the first statement of the program when it starts.",
                                 "default": false
                             },
                             "stopAllThreads": {
                                 "type": "boolean",
-                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all; with false, only the thread that stops is stopped.",
+                                "description": "When a thread pauses, pause the other threads too, and resume them all together. With false, only the thread that pauses stops.",
                                 "default": true
                             }
                         }
@@ -326,63 +326,63 @@
                         "properties": {
                             "connection": {
                                 "type": "string",
-                                "description": "URL or connection name to connect remote debug server, e.g. ws://socket=<url_encoded_path>/path",
-                                "default": "${command:AskForConection}"
+                                "description": "The URL of the debug server, such as ws://localhost:8001, or the name of a connection, such as qorus.",
+                                "default": "${command:AskForConnection}"
                             },
                             "headers": {
                                 "type": "array",
-                                "description": "HTTP headers for websocket connection request (each header is object containing 2 properties 'name' and 'value' as strings)",
+                                "description": "HTTP headers for connecting to the debug server, each with a name and a value, such as {\"name\": \"Authorization\", \"value\": \"Bearer <token>\"} for a server that requires a token.",
                                 "items": {
                                     "type": "object"
                                 }
                             },
                             "program": {
                                 "type": "string",
-                                "description": "Program name or id",
+                                "description": "The name or number of the program of the debug server to debug.",
                                 "default": "${command:AskForProgram}"
                             },
                             "logFilename": {
                                 "type": "string",
-                                "description": "Logging filename"
+                                "description": "The log file of the debug adapter."
                             },
                             "appendToLog": {
                                 "type": "boolean",
-                                "description": "Append to log file",
+                                "description": "Add to the log file instead of replacing it.",
                                 "default": false
                             },
                             "fullException": {
                                 "type": "boolean",
-                                "description": "Provide full decription info",
+                                "description": "Show exceptions with all their details, such as their call stacks.",
                                 "default": false
                             },
                             "verbosity": {
                                 "type": "integer",
-                                "description": "Verbosity level of Debug Adapter Protocol.",
+                                "description": "How much the debug adapter logs (0: errors only; 1 to 3: more details).",
                                 "default": 0
                             },
                             "maxRedir": {
                                 "type": "integer",
-                                "description": "The maximum number of redirects before throwing an exception (the default is 5)"
+                                "description": "The maximum number of HTTP redirects to follow (default: 5)."
                             },
                             "proxy": {
                                 "type": "string",
-                                "description": "The proxy URL for connecting through a proxy"
+                                "description": "The URL of a proxy to connect through."
                             },
                             "timeout": {
                                 "type": "integer",
-                                "description": "The HTTP timeout in ms"
+                                "description": "The HTTP timeout, in milliseconds."
                             },
                             "connTimeout": {
                                 "type": "integer",
-                                "description": "The timeout for establishing a new socket connection"
+                                "description": "The timeout for connecting to the debug server, in milliseconds."
                             },
                             "respTimeout": {
                                 "type": "integer",
-                                "description": "The timeout to wait for websocket response"
+                                "description": "The timeout for a response of the debug server, in milliseconds."
                             },
                             "stopAllThreads": {
                                 "type": "boolean",
-                                "description": "When a thread stops, the other threads stop at their next statement, and continue continues them all; with false, only the thread that stops is stopped.",
+                                "description": "When a thread pauses, pause the other threads too, and resume them all together. With false, only the thread that pauses stops.",
                                 "default": true
                             }
                         }
@@ -398,7 +398,7 @@
                     {
                         "type": "qore",
                         "request": "attach",
-                        "name": "Ask for conection and program",
+                        "name": "Ask for connection and program",
                         "connection": "${command:AskForConnection}",
                         "program": "${command:AskForProgram}"
                     }
