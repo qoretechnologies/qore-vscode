@@ -154,6 +154,11 @@ continues all of them; a thread that waits, for example for input, pauses when
 it runs again. With `"stopAllThreads": false` in a configuration, only the
 thread that pauses is paused.
 
+Stopping a launched script ends it, also its threads that wait, as for a lock
+or for input; disconnecting from an attached program leaves it running.
+Restarting ends a launched script and launches it again with the same
+breakpoints. Integers can be shown in hexadecimal where VS Code offers it.
+
 A debug server that requires a token (`qdbg-server -k`) gets it from the
 `headers` of an *attach* configuration:
 `"headers": [{"name": "Authorization", "value": "Bearer <token>"}]`.
