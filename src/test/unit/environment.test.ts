@@ -7,10 +7,12 @@ import {
     buildConfiguredEnvironment,
     buildRunFileArgs,
     buildRunFileCommand,
+    computeQlsState,
     formatDiagnosticEnvValue,
     formatDiagnosticsReport,
     mergeStringEnv,
     quoteShellArg,
+    resolveRunFileCwd,
 } from '../../environment';
 
 describe('environment, diagnostics report, and run-file helpers', () => {
@@ -61,6 +63,51 @@ describe('environment, diagnostics report, and run-file helpers', () => {
             buildRunFileCommand('/usr/bin/qore', '/ws/my test.qtest', 'linux'),
             "/usr/bin/qore --enable-debug '/ws/my test.qtest'",
         );
+        assert.equal(resolveRunFileCwd('/ws/proj', '/home/user'), '/ws/proj');
+        assert.equal(resolveRunFileCwd(undefined, '/home/user'), '/home/user');
+    });
+
+    it('reports starting rather than unavailable while initial discovery is in progress', () => {
+        assert.equal(computeQlsState({
+            trusted: true,
+            qlsReady: false,
+            qlsStarted: false,
+            initInProgress: true,
+            hasQoreLaunchConfig: false,
+            useQLS: true,
+        }), 'starting');
+        assert.equal(computeQlsState({
+            trusted: true,
+            qlsReady: false,
+            qlsStarted: false,
+            initInProgress: false,
+            hasQoreLaunchConfig: false,
+            useQLS: true,
+        }), 'unavailable');
+        assert.equal(computeQlsState({
+            trusted: false,
+            qlsReady: false,
+            qlsStarted: false,
+            initInProgress: true,
+            hasQoreLaunchConfig: false,
+            useQLS: true,
+        }), 'disabled');
+        assert.equal(computeQlsState({
+            trusted: true,
+            qlsReady: true,
+            qlsStarted: true,
+            initInProgress: false,
+            hasQoreLaunchConfig: true,
+            useQLS: true,
+        }), 'ready');
+        assert.equal(computeQlsState({
+            trusted: true,
+            qlsReady: false,
+            qlsStarted: false,
+            initInProgress: false,
+            hasQoreLaunchConfig: true,
+            useQLS: true,
+        }), 'stopped');
     });
 
     it('formats a complete diagnostics report without exposing custom env values', () => {

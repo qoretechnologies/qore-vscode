@@ -84,6 +84,45 @@ export function quoteShellArg(arg: string, platform: NodeJS.Platform = process.p
     return `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
+//! Resolves the working directory for running a Qore file via a VS Code Task
+/** In an empty (folderless) window, VS Code forbids setting a task's cwd to an arbitrary directory
+    different from the user's home directory, so fall back to homeDir when no workspace folder owns the file.
+*/
+export function resolveRunFileCwd(
+    workspaceFolderPath: string | undefined,
+    homeDir: string,
+): string {
+    return workspaceFolderPath || homeDir;
+}
+
+export interface StatusBarStateInput {
+    trusted: boolean;
+    qlsReady: boolean;
+    qlsStarted: boolean;
+    initInProgress: boolean;
+    hasQoreLaunchConfig: boolean;
+    useQLS: boolean;
+}
+
+//! Computes the QLS/extension status for the status bar and diagnostics report
+export function computeQlsState(
+    input: StatusBarStateInput,
+): 'ready' | 'starting' | 'stopped' | 'disabled' | 'unavailable' {
+    if (!input.trusted) {
+        return 'disabled';
+    }
+    if (input.qlsReady) {
+        return 'ready';
+    }
+    if (input.qlsStarted || input.initInProgress) {
+        return 'starting';
+    }
+    if (!input.hasQoreLaunchConfig) {
+        return 'unavailable';
+    }
+    return input.useQLS ? 'stopped' : 'disabled';
+}
+
 //! Builds the argument array for running a Qore script via ProcessExecution (adds `--enable-debug` for `.qtest`)
 export function buildRunFileArgs(filePath: string): string[] {
     return filePath.toLowerCase().endsWith('.qtest')

@@ -1,201 +1,74 @@
-# qore-vscode
+# Qore for Visual Studio Code
 
-**qore-vscode** adds [Qore](https://qore.org/) language support to Visual Studio Code.
+Full [Qore](https://qore.org/) language support for Visual Studio Code, Cursor, VSCodium, and other Open VSX
+editors — powered by Qore 3.0's integrated Qore Language Server (`QLS`) and debug adapter (`qdbg-vsc-adapter`).
 
-## Version 0.9.0 (Qore 3.0 release)
+> **Qore 3.0+ required:** Version 0.9.0 requires Qore 3.0 or newer. For Qore 2.x, install version **0.8.4**
+> (*Extensions → Qore → Install Specific Version...*). See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-- Requires Qore 3.0 or newer; detects Qore 2.x installations and guides users to Qore 3.0 installation
-  instructions or executable selection, with automatic fallback probing of standard install directories
-  (`/opt/homebrew/bin/qore`, `/usr/local/bin/qore`, `/usr/bin/qore`).
-- Runs the `QLS` module integrated with Qore 3.0; the former `qls` submodule and wrapper script are no longer bundled.
-- Supports `.qr` modern scripts, broader `#!` shebang detection, and the complete
-  Qore/Qorus source-extension set.
-- Adds Qore 3 syntax highlighting and snippets for enums, typedefs, character and buffer types,
-  streaming operators, `@assert`, and `@debug`.
-- Runs environment probes asynchronously on activation, supports Workspace Trust (Restricted Mode keeps syntax
-  highlighting while disabling process execution), and adds a Qore status bar menu, `Restart QLS`,
-  `Show Environment & Diagnostics`, `Run Current Qore File`, `Debug Current Qore File`,
-  `Select Qore Executable...`, and `Install Qore 3.0...` commands.
-- Adds `qore.diagnostics` (`"qore"` or `"syntax"`), `qore.moduleDir`, `qore.env`, and launch `cwd`/`env`
-  settings.
-- Fixes `AskForFilename` and `AskForProgram` debug prompts, reconfigures the debugger live when
-  `qore.executable` or `qore.debugAdapter` changes, and enables adapter logging automatically when
-  `logFilename` is configured.
-- Adds `qore.index.*` settings for QLS workspace indexing, the command run by reference-count code lenses, and
-  doc-comment, indentation and bracket editing rules.
-
-See [CHANGELOG.md](CHANGELOG.md) for older releases.
-
-## Requirements
-
-Install **Qore 3.0 or newer** — see [qore.org/install](https://qore.org/install/) for platform packages and
-instructions:
-
-- **Linux (Debian/Ubuntu, Fedora/RHEL/openSUSE)**: The `qore` package pulls `qore-stdlib` (which includes the
-  `astparser` binary module and integrated `QLS` module). For debugging, also install the separate
-  `qore-debug-tools` package (which provides `qdbg-vsc-adapter`, `qdbg-server`, and `qdbg-remote`).
-- **macOS**: Install via Homebrew (`qoretechnologies/homebrew-qore`) or build from source. When VS Code is
-  launched from the Dock/Finder without shell `PATH` entries, the extension automatically checks
-  `/opt/homebrew/bin/qore`, `/usr/local/bin/qore`, and `/usr/bin/qore`.
-- **Windows**: Native Windows packages are not supported; use WSL with the Linux packages.
-
-Set `qore.executable` (or run **Qore: Select Qore Executable...**) when Qore 3.0+ is installed in a custom
-location:
-
-```json
-{
-    "qore.executable": "/usr/bin/qore",
-    "qore.useQLS": true,
-    "qore.moduleDir": ["/path/to/extra/qore-modules"],
-    "qore.env": {
-        "LD_LIBRARY_PATH": "/path/to/qore/build"
-    }
-}
-```
-
-The extension validates both the Qore version and `-l QLS` asynchronously before starting the language server.
-It launches the configured interpreter directly (without a shell), so paths containing spaces are supported and
-a different `qls` executable cannot be selected accidentally from `PATH`. In untrusted workspaces (Restricted
-Mode), syntax highlighting and editor rules remain active while QLS and debugging are disabled until the
-workspace is trusted.
-
-When testing an uninstalled Qore build, start VS Code with the build environment available. For example:
-
-```bash
-LD_LIBRARY_PATH=/path/to/qore/build \
-QORE_MODULE_DIR=/path/to/qore/build/modules/astparser:/path/to/qore/build/modules/reflection:/path/to/qore/build/modules/json:/path/to/qore/qlib \
-code /path/to/workspace
-```
-
-Debugging requires `qdbg-vsc-adapter` (shipped in the `qore-debug-tools` subpackage on Debian/Ubuntu and RPM
-systems, or installed alongside `qore` in source and Homebrew builds). The extension uses the path configured
-by `qore.debugAdapter`; otherwise it looks for the adapter beside the extension, then beside the Qore executable
-configured by `qore.executable`, so that the adapter of the same Qore installation is used, and then in `PATH`.
+![VS Code paused at a breakpoint in a Qore function: the variables show that one order's amount is the string 80, the editor shows the values inline, and the debug console confirms the type.](images/vscode-debug.png)
 
 ## Features
 
-This extension adds support for the following:
+- **Editing**: Syntax highlighting and semantic tokens for Qore 3 (`enum`, `typedef`, `hashdecl`, `char`/`buffer`,
+  streaming operators, `@assert`, `@debug`), completion, signature help, inlay hints, document/range/on-type
+  formatting, snippets, folding, doc-comment continuation, and bracket/indentation rules.
+- **Navigation**: Go to definition, type definition, and implementation; find references, reference-count code
+  lenses, rename, call and type hierarchies, and document/workspace symbol search across all 16 Qore/Qorus
+  source extensions (`.q`, `.ql`, `.qc`, `.qm`, `.qr`, `.qtest`, `.qclass`, `.qconn`, `.qwf`, `.qsd`, `.qfd`,
+  `.qjob`, `.qconst`, `.qsm`, `.qstep`, `.qmc`).
+- **Diagnostics**: Live parse and type diagnostics (`qore --parse-only` on standalone scripts, or fast AST-only
+  syntax checks via `qore.diagnostics`) with hints and quick fixes.
+- **Debugging**: Launch local Qore scripts or attach to remote debug servers (`qdbg-server` or Qorus) with
+  breakpoints, call stacks, variable inspection (including hexadecimal integer display), inline values,
+  multi-thread stop/continue control, and Debug Console evaluation.
+- **Running**: One-click **Run Current Qore File** (automatically passes `--enable-debug` for `.qtest` files)
+  and **Debug Current Qore File** directly from the editor without creating a `launch.json`.
 
-- Syntax highlighting and semantic tokens
-- Completion, signature help and inlay hints
-- Hover info
-- Go to definition, type definition and implementation
-- Find references, rename, and reference-count code lenses
-- Call and type hierarchies
-- Document and workspace symbol search
-- Syntax error reporting
-- Document and on-type formatting
-- Folding, selection ranges, document highlights and source actions
-- Comment continuation, indentation and bracket rules for the editor
-- Debugger integration through `qdbg-vsc-adapter`
+![VS Code showing two Qore parse errors as you type: an int assigned to a string variable, and a misspelled function with the suggestion to call total instead.](images/vscode-diagnostics.png)
 
-Most features other than syntax highlighting are provided by the
-[QLS module](https://github.com/qorelanguage/qore/tree/develop/qlib/QLS) included in Qore 3.
+## Quick Start
 
-Recognized source extensions are `.q`, `.ql`, `.qc`, `.qm`, `.qr`, `.qtest`, `.qclass`, `.qconn`, `.qwf`,
-`.qsd`, `.qfd`, `.qjob`, `.qconst`, `.qsm`, `.qstep`, and `.qmc`.
+1. Install **Qore 3.0 or newer** — see [qore.org/install](https://qore.org/install/).
+2. Install the **Qore** extension from the VS Code Marketplace or Open VSX Registry.
+3. Open a `.qr` (or `.q`, `.qtest`, `.qm`, etc.) file — the status bar shows **Qore 3.0.x** once QLS is ready.
+4. Click the **Play** button in the editor title bar to run the file, or press **`F5`** to debug it immediately
+   (no `launch.json` required).
 
-## Development
+## Requirements
 
-Use Node 24 for builds and tests, as in the Qore and Qorus projects; `.nvmrc` selects it:
-
-```bash
-nvm use
-npm ci
-npm test
-```
-
-The extension itself runs in the Node.js runtime built into VS Code, so the bundle targets the Node.js version of
-the oldest supported VS Code release (`engines.vscode` in `package.json`), not the development toolchain.
-
-The live integration test requires a Qore 3 build and its local module paths:
-
-```bash
-QORE_TEST_EXECUTABLE=/path/to/qore/build/qore \
-LD_LIBRARY_PATH=/path/to/qore/build \
-QORE_MODULE_DIR=/path/to/qore/build/modules/astparser:/path/to/qore/build/modules/reflection:/path/to/qore/build/modules/json:/path/to/qore/qlib \
-npm run test:qore3
-```
-
-Run `npm run package` to build the production bundle and VSIX.
-
-## Workspace Indexing
-
-QLS starts when a Qore file is opened or when the workspace contains Qore source files, and indexes the
-workspace's Qore files so that workspace symbols, definitions and references work across files. Files that are
-not open are kept as compact symbol indexes; their syntax trees are parsed when a request needs them.
-
-These settings control indexing; changing them restarts QLS:
-
-- `qore.index.excludeDirs` Glob patterns (`*` and `?`) for directory names that are not searched for Qore files,
-  replacing the QLS defaults (`.git`, `.hg`, `.svn`, `.claude`, `.vscode-test`, `node_modules`, `build`,
-  `build-*`). [default=QLS defaults]
-- `qore.index.maxFileSize` Files larger than this many bytes are not indexed; `0` means no limit. [default=8 MiB]
-- `qore.index.treeCacheSize` Syntax trees of files that are not open are cached up to this many bytes of source;
-  a syntax tree takes about 20 times the size of its source in memory. `0` disables the cache. [default=8 MiB]
-- `qore.diagnostics` Controls how QLS checks Qore files: `"qore"` runs full `qore --parse-only` checks on
-  standalone scripts (default), while `"syntax"` runs fast AST syntax checks only. Changing this setting
-  restarts QLS.
-
-For example, to also skip generated code and allow more memory for cached syntax trees:
-
-```json
-{
-    "qore.index.excludeDirs": [".git", "node_modules", "build*", "generated"],
-    "qore.index.treeCacheSize": 33554432
-}
-```
-
-## QLS Logging
-
-If you want to log output of QLS, you can use the following configuration settings:
-
-- `qore.useQLS` Boolean flag to turn on/off usage of QLS for providing Qore code information. [default=true]
-- `qore.logging` Boolean flag to set logging on or off. [default=false]
-- `qore.logFile` String specifying QLS log file path. If logging is turned on, all the operations will be logged to this file. If not defined, `~/.qls.log` is used on Unix-like systems and `%AppData%\QLS\qls.log` on Windows.
-- `qore.logVerbosity` Verbosity of QLS logging. From 0 to 2. [default=0]
-- `qore.appendToLog` Boolean flag specifying whether to append to the QLS log file or overwrite it on each restart. [default=false]
+- **Linux (Debian/Ubuntu, Fedora/RHEL/openSUSE)**: Install Qore 3.0+ from [qore.org/install](https://qore.org/install/).
+  The `qore` package pulls `qore-stdlib` (including `astparser` and the integrated `QLS` module). For debugging,
+  also install the separate **`qore-debug-tools`** package (provides `qdbg-vsc-adapter`, `qdbg-server`, and
+  `qdbg-remote`).
+- **macOS**: Install via Homebrew (`brew install qoretechnologies/qore/qore`; use `--HEAD` before the 3.0.0
+  release) or build from source. When VS Code is launched from the Dock/Finder without shell `PATH` entries,
+  the extension automatically checks `/opt/homebrew/bin/qore`, `/usr/local/bin/qore`, and `/usr/bin/qore`.
+- **Windows**: Native Windows packages are not supported; use WSL with the Linux packages.
 
 ## Debugging
 
-Debug sessions are configured in the `launch.json` file of the `Run and Debug`
-view, with the debug type `qore`. A session either starts a Qore script
-(`"request": "launch"`, with the script in `program`), or connects to the
-programs of a debug server started with `qdbg-server` (`"request": "attach"`,
-with the URL of the server, such as `ws://localhost:8001`, in `connection`,
-and the name or number of the program in `program`).
+Press **`F5`** on any open Qore file to launch and debug it right away, or create a `launch.json` in the
+**Run and Debug** view with `"type": "qore"`:
 
-The configurations can ask for these values when a session starts:
-`${command:AskForFilename}` asks for the script of a *launch* configuration,
-and `${command:AskForConnection}` and `${command:AskForProgram}` ask for the
-debug server and the program of an *attach* configuration.
+- **`"request": "launch"`**: Starts a local Qore script (`program`) with optional `args` (`ARGV`), `cwd`,
+  `env`, `define`, `parseOptions`, `timeZone`, `stopOnEntry`, and `stopAllThreads`.
+- **`"request": "attach"`**: Connects to a Qore debug server such as `qdbg-server` or Qorus (`connection`, e.g.
+  `ws://localhost:8001/debug`, and `program` name or ID). Servers requiring a token (`qdbg-server -k`) accept
+  `"headers": [{"name": "Authorization", "value": "Bearer <token>"}]`.
 
-To start debugging, select a configuration in the `Run and Debug` view and
-press `F5`. A launched script runs until it reaches a breakpoint or an
-exception selected in the `Breakpoints` view; with `"stopOnEntry": true`, it
-pauses at its first statement. When it pauses, you can step through the code
-and see the call stack and the variables; `F5` continues it. The debug console
-evaluates expressions, and a line that starts with a `qdbg` command, such as
-`thread list`, runs the command.
+Interactive prompts are available as command variables: `${command:AskForFilename}` opens a workspace Qore file
+picker for *launch* configurations, and `${command:AskForConnection}` / `${command:AskForProgram}` prompt for
+the debug server and remote program ID of an *attach* configuration.
 
-When a thread pauses at a breakpoint or is paused, the other threads of the
-program pause at their next statement and are shown as paused, and `Continue`
-continues all of them; a thread that waits, for example for input, pauses when
-it runs again. With `"stopAllThreads": false` in a configuration, only the
-thread that pauses is paused.
+When a thread pauses at a breakpoint or is paused, the other threads pause at their next statement and
+`Continue` resumes them all together; set `"stopAllThreads": false` to pause only the thread that stopped.
+Stopping a launched script ends it (including threads waiting on locks or input); disconnecting from an attached
+program leaves it running. Restarting relaunches the script with the same breakpoints. Integers can be displayed
+in hexadecimal where VS Code offers it. In the Debug Console, lines starting with a `qdbg` command (such as
+`thread list`) run that command.
 
-Stopping a launched script ends it, also its threads that wait, as for a lock
-or for input; disconnecting from an attached program leaves it running.
-Restarting ends a launched script and launches it again with the same
-breakpoints. Integers can be shown in hexadecimal where VS Code offers it.
-
-A debug server that requires a token (`qdbg-server -k`) gets it from the
-`headers` of an *attach* configuration:
-`"headers": [{"name": "Authorization", "value": "Bearer <token>"}]`.
-
-The launch file data structure is explained by the following example:
-
-```
+```jsonc
 {
     "version": "0.2.0",
     "configurations": [
@@ -215,16 +88,110 @@ The launch file data structure is explained by the following example:
         {
             "type": "qore",
             "request": "launch",
-            "name": "Launch test-basic.q",
-            "program": "test-basic.q",
+            "name": "Launch test-basic.qr",
+            "program": "${workspaceFolder}/test-basic.qr",
+            "args": ["--verbose"],
+            "cwd": "${workspaceFolder}",
+            "stopOnEntry": false
         },
         {
             "type": "qore",
             "request": "attach",
-            "name": "Attach test-program",
-            "connection": "ws://localhost:8001",
-            "program": "test-program",
+            "name": "Attach remote debug server",
+            "connection": "ws://localhost:8001/debug",
+            "program": "test-program"
         }
     ]
 }
+```
+
+## Commands and Settings
+
+### Commands
+
+Click the **Qore** status bar item to open a quick menu, or run commands from the Command Palette:
+
+| Command | Description |
+| --- | --- |
+| **Qore: Run Current Qore File** | Runs the active Qore file as a VS Code task (passes `--enable-debug` for `.qtest` files). Also available from the editor title play button and context menu. |
+| **Qore: Debug Current Qore File** | Starts a `launch` debug session for the active Qore file. Also available from the editor context menu. |
+| **Start / Stop / Restart Qore Language Server (QLS)** | Controls the QLS language server process. |
+| **Qore: Show Environment & Diagnostics** | Prints resolved Qore/adapter paths, version, QLS status, and effective environment to the **Qore** Output channel. |
+| **Qore: Select Qore Executable...** | Validates and saves a Qore 3.0+ interpreter path to User settings. |
+| **Qore: Install Qore 3.0...** | Opens [qore.org/install](https://qore.org/install/). |
+
+### Settings
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `qore.executable` | `"qore"` | Path to the Qore 3.0+ interpreter. Leave as `"qore"` to search `PATH` and standard install directories. Restricted in untrusted workspaces. |
+| `qore.useQLS` | `true` | Enable or disable Qore Language Server (QLS). |
+| `qore.diagnostics` | `null` (`"qore"`) | `"qore"` runs full `qore --parse-only` checks on standalone scripts; `"syntax"` runs fast AST syntax checks only. Restarts QLS on change. |
+| `qore.index.excludeDirs` | `null` (QLS defaults) | Glob patterns (`*`, `?`) for directory names skipped during workspace indexing (defaults: `.git`, `.hg`, `.svn`, `.claude`, `.vscode-test`, `node_modules`, `build`, `build-*`). Restarts QLS on change. |
+| `qore.index.maxFileSize` | `null` (8 MiB) | Maximum Qore source file size in bytes to index (`0` = no limit). Restarts QLS on change. |
+| `qore.index.treeCacheSize` | `null` (8 MiB) | Source-byte budget for caching syntax trees of unopened files (`0` disables caching). Restarts QLS on change. |
+| `qore.moduleDir` | `[]` | Extra directories prepended to `QORE_MODULE_DIR` for QLS, debugging, and running files. Restricted in untrusted workspaces; restarts QLS on change. |
+| `qore.env` | `{}` | Extra environment variables for QLS, debugging, and run tasks (e.g. `LD_LIBRARY_PATH`, `QORE_CONNECTION_PROVIDERS`). Restricted in untrusted workspaces; restarts QLS on change. |
+| `qore.debugAdapter` | `null` | Path to `qdbg-vsc-adapter`. If unset, searches beside the extension, beside `qore.executable`, then `PATH`. Restricted in untrusted workspaces. |
+| `qore.logging` | `false` | Enable QLS file logging. |
+| `qore.logFile` | `null` | QLS log file path (default `~/.qls.log` on Unix, `%AppData%\QLS\qls.log` on Windows). |
+| `qore.logVerbosity` | `0` | QLS log verbosity (`0` to `2`). |
+| `qore.appendToLog` | `false` | Append to the QLS log file instead of overwriting it on restart. |
+
+## Troubleshooting
+
+- **Environment check**: Run **Qore: Show Environment & Diagnostics** (or click the **Qore** status bar item) to
+  inspect the resolved `qore` binary, Qore version, QLS status, and `qdbg-vsc-adapter` path in the **Qore**
+  Output channel.
+- **QLS logs**: Enable `qore.logging` and set `qore.logVerbosity` to `1` or `2` to capture QLS protocol logs.
+- **Restricted Mode (Workspace Trust)**: In untrusted workspaces, syntax highlighting, snippets, and editor
+  rules stay active, while QLS, debugging, and running files are disabled until the workspace is trusted.
+- **macOS Dock / Finder `PATH`**: GUI-launched VS Code often omits Homebrew paths from `PATH`. Leave
+  `qore.executable` as `"qore"` to let the extension auto-detect `/opt/homebrew/bin/qore` or
+  `/usr/local/bin/qore`, or use **Qore: Select Qore Executable...**.
+
+## Links
+
+- [Qore website & installation](https://qore.org/)
+- [QLS module in Qore 3](https://github.com/qoretechnologies/qore/tree/develop/qlib/QLS)
+- [Issue tracker](https://github.com/qoretechnologies/qore-vscode/issues)
+- [Changelog](CHANGELOG.md)
+- [License (MIT)](LICENSE.txt)
+
+## Development
+
+Use Node 24 for builds and tests (`.nvmrc` selects it):
+
+```bash
+nvm use
+npm ci
+npm test
+npm run package
+```
+
+To test against an uninstalled Qore 3 build in VS Code, configure `qore.executable`, `qore.moduleDir`, and
+`qore.env` in User settings:
+
+```json
+{
+    "qore.executable": "/path/to/qore/build/qore",
+    "qore.moduleDir": [
+        "/path/to/qore/build/modules/astparser",
+        "/path/to/qore/build/modules/reflection",
+        "/path/to/qore/build/modules/json",
+        "/path/to/qore/qlib"
+    ],
+    "qore.env": {
+        "LD_LIBRARY_PATH": "/path/to/qore/build"
+    }
+}
+```
+
+Run the live Qore 3 / QLS integration test with:
+
+```bash
+QORE_TEST_EXECUTABLE=/path/to/qore/build/qore \
+LD_LIBRARY_PATH=/path/to/qore/build \
+QORE_MODULE_DIR=/path/to/qore/build/modules/astparser:/path/to/qore/build/modules/reflection:/path/to/qore/build/modules/json:/path/to/qore/qlib \
+npm run test:qore3
 ```

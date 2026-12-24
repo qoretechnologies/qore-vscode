@@ -1,7 +1,7 @@
 /* languageAssets.test.ts Copyright 2026 Qore Technologies, s.r.o. */
 
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {describe, it} from 'node:test';
 
@@ -199,6 +199,25 @@ describe('Qore 3 language assets', () => {
             (m: {command: string}) => m.command === 'qore-vscode.runCurrentFile'));
         assert.ok(packageJson.contributes.menus['editor/context'].some(
             (m: {command: string}) => m.command === 'qore-vscode.debugCurrentFile'));
+    });
+
+    it('declares Marketplace/Open VSX metadata, task definitions, and README images', () => {
+        assert.equal(packageJson.license, 'MIT');
+        assert.equal(packageJson.homepage, 'https://github.com/qoretechnologies/qore-vscode');
+        assert.equal(packageJson.repository.url, 'https://github.com/qoretechnologies/qore-vscode');
+        assert.equal(packageJson.bugs.url, 'https://github.com/qoretechnologies/qore-vscode/issues');
+        assert.ok(packageJson.categories.includes('Formatters'));
+        assert.ok(!packageJson.categories.includes('Other'));
+        assert.ok(packageJson.contributes.taskDefinitions.some(
+            (t: {type: string; required?: string[]}) => t.type === 'qore' && t.required?.includes('file')));
+        const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
+        for (const img of ['images/vscode-debug.png', 'images/vscode-diagnostics.png']) {
+            assert.ok(readme.includes(img), `README references ${img}`);
+            assert.ok(existsSync(resolve(root, img)), `${img} exists`);
+        }
+        const vscodeignore = readFileSync(resolve(root, '.vscodeignore'), 'utf8');
+        assert.ok(vscodeignore.includes('images/**'));
+        assert.ok(vscodeignore.includes('.nvmrc'));
     });
 
     it('ships modern snippets without legacy foreach syntax', () => {

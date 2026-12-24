@@ -3,6 +3,7 @@
 import { spawnSync } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import * as gettext_parser from 'gettext-parser';
+import { homedir } from 'os';
 import { basename, join } from 'path';
 import { t, addLocale, useLocale } from 'ttag';
 import {
@@ -51,8 +52,10 @@ import {
 import {
     buildConfiguredEnvironment,
     buildRunFileArgs,
+    computeQlsState,
     formatDiagnosticsReport,
     mergeStringEnv,
+    resolveRunFileCwd,
 } from './environment';
 import { QLS_DIAGNOSTICS_SETTING, QLS_INIT_SETTINGS } from './initializationOptions';
 import { QLSManager } from './QLSManager';
@@ -166,19 +169,14 @@ function getConfiguredLaunchEnv(): Record<string, string> | undefined {
 }
 
 function getCurrentQlsState(): 'ready' | 'starting' | 'stopped' | 'disabled' | 'unavailable' {
-    if (!workspace.isTrusted) {
-        return 'disabled';
-    }
-    if (qlsManager.languageClientReady()) {
-        return 'ready';
-    }
-    if (qlsManager.started() || activeInitPromise) {
-        return 'starting';
-    }
-    if (!qoreLaunchCfg) {
-        return 'unavailable';
-    }
-    return workspace.getConfiguration('qore').get<boolean>('useQLS', true) ? 'stopped' : 'disabled';
+    return computeQlsState({
+        trusted: workspace.isTrusted,
+        qlsReady: qlsManager.languageClientReady(),
+        qlsStarted: qlsManager.started(),
+        initInProgress: activeInitPromise !== undefined,
+        hasQoreLaunchConfig: qoreLaunchCfg !== undefined,
+        useQLS: workspace.getConfiguration('qore').get<boolean>('useQLS', true),
+    });
 }
 
 function updateStatusBar(): void {
@@ -272,17 +270,24 @@ async function runCurrentFileCommand(): Promise<void> {
         return;
     }
     if (editor.document.isDirty) {
-        await editor.document.save();
+        const saved = await editor.document.save();
+        if (!saved) {
+            return;
+        }
     }
     await waitForPromiseSlot(() => activeDiscoveryPromise);
     const qoreExec = qoreLaunchCfg?.getQoreExec() ?? getConfiguredQoreExecutable();
     const launchEnv = getConfiguredLaunchEnv();
     const filePath = editor.document.uri.fsPath;
     const folder = workspace.getWorkspaceFolder(editor.document.uri);
+    const cwd = resolveRunFileCwd(folder?.uri.fsPath, homedir());
     const execution = new ProcessExecution(
         qoreExec,
         buildRunFileArgs(filePath),
-        launchEnv ? {env: launchEnv} : undefined,
+        {
+            cwd,
+            ...(launchEnv ? {env: launchEnv} : {}),
+        },
     );
     const task = new Task(
         {type: 'qore', file: filePath},
@@ -309,7 +314,10 @@ async function debugCurrentFileCommand(): Promise<void> {
         return;
     }
     if (editor.document.isDirty) {
-        await editor.document.save();
+        const saved = await editor.document.save();
+        if (!saved) {
+            return;
+        }
     }
     const folder = workspace.getWorkspaceFolder(editor.document.uri);
     await debug.startDebugging(folder, {
@@ -543,6 +551,8 @@ async function initializeQoreEnvironment(
     const discoveryController = new AbortController();
     activeProbeAbort = discoveryController;
     const generation = ++probeGeneration;
+    // Capture QLS generation at the start of the run so stopQLS called during discovery cancels QLS startup
+    const myQlsGen = qlsGeneration;
     updateStatusBar();
 
     const configuredExecutable = getConfiguredQoreExecutable();
@@ -612,6 +622,7 @@ async function initializeQoreEnvironment(
                 if (activeDiscoveryPromise === discoveryGate) {
                     activeDiscoveryPromise = undefined;
                 }
+                updateStatusBar();
             }).catch(() => undefined);
         } else {
             resolveDiscovery();
@@ -622,11 +633,10 @@ async function initializeQoreEnvironment(
     }
 
     const useQLS = options.useQLS ?? workspace.getConfiguration('qore').get<boolean>('useQLS', true);
-    if (useQLS && qoreLaunchCfg) {
+    if (useQLS && qoreLaunchCfg && myQlsGen === qlsGeneration) {
         qlsProbeAbort?.abort();
         const qlsController = new AbortController();
         qlsProbeAbort = qlsController;
-        const myQlsGen = ++qlsGeneration;
 
         const qlsProbe = await probeQLSAsync(
             qoreLaunchCfg.getQoreExec(),
@@ -672,6 +682,7 @@ function startQoreEnvironmentInit(
 ): Promise<void> {
     const promise = initializeQoreEnvironment(context, options);
     activeInitPromise = promise;
+    updateStatusBar();
     void promise.finally(() => {
         if (activeInitPromise === promise) {
             activeInitPromise = undefined;
@@ -915,7 +926,6 @@ export async function activate(context: ExtensionContext) {
     statusBarItem = window.createStatusBarItem(StatusBarAlignment.Right, 100);
     statusBarItem.command = 'qore-vscode.showStatusMenu';
     context.subscriptions.push(statusBarItem);
-    updateStatusBar();
 
     registerCommands(context);
     pushDebugSubscriptions(context);

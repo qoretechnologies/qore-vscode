@@ -1,7 +1,7 @@
 {
     "name": "qore-vscode",
     "displayName": "Qore",
-    "description": "Qore language support for VS Code",
+    "description": "Qore language support: IntelliSense, diagnostics, navigation, formatting and debugging",
     "version": "0.9.0",
     "publisher": "qoretechnologies",
     "author": {
@@ -11,19 +11,19 @@
     "engines": {
         "vscode": "^1.91.0"
     },
-    "license": "SEE LICENSE IN LICENSE.txt",
-    "homepage": "https://github.com/qorelanguage/qore-vscode",
+    "license": "MIT",
+    "homepage": "https://github.com/qoretechnologies/qore-vscode",
     "repository": {
         "type": "git",
-        "url": "https://github.com/qorelanguage/qore-vscode"
+        "url": "https://github.com/qoretechnologies/qore-vscode"
     },
     "bugs": {
-        "url": "https://github.com/qorelanguage/qore-vscode/issues"
+        "url": "https://github.com/qoretechnologies/qore-vscode/issues"
     },
     "categories": [
         "Programming Languages",
         "Linters",
-        "Other",
+        "Formatters",
         "Snippets",
         "Debuggers"
     ],
@@ -34,10 +34,13 @@
     },
     "keywords": [
         "qore",
+        "qorus",
         "language",
         "programming",
         "programminglanguage",
-        "languageserver"
+        "languageserver",
+        "lsp",
+        "debugger"
     ],
     "activationEvents": [
         "onLanguage:qore",
@@ -296,6 +299,20 @@
                 }
             ]
         },
+        "taskDefinitions": [
+            {
+                "type": "qore",
+                "required": [
+                    "file"
+                ],
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "The Qore script to run."
+                    }
+                }
+            }
+        ],
         "breakpoints": [
             {
                 "language": "qore"
