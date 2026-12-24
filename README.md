@@ -2,14 +2,25 @@
 
 **qore-vscode** adds [Qore](https://qore.org/) language support to Visual Studio Code.
 
-## Version 0.9.0 (2026-08-31)
+## Version 0.9.0 (Qore 3.0 release)
 
-- Requires Qore 3.0 or newer.
+- Requires Qore 3.0 or newer; detects Qore 2.x installations and guides users to Qore 3.0 installation
+  instructions or executable selection, with automatic fallback probing of standard install directories
+  (`/opt/homebrew/bin/qore`, `/usr/local/bin/qore`, `/usr/bin/qore`).
 - Runs the `QLS` module integrated with Qore 3.0; the former `qls` submodule and wrapper script are no longer bundled.
-- Supports `.qr` modern scripts and the complete Qore/Qorus source-extension set.
+- Supports `.qr` modern scripts, broader `#!` shebang detection, and the complete
+  Qore/Qorus source-extension set.
 - Adds Qore 3 syntax highlighting and snippets for enums, typedefs, character and buffer types,
   streaming operators, `@assert`, and `@debug`.
-- Starts and stops the language client deterministically and restarts it when the configured Qore executable changes.
+- Runs environment probes asynchronously on activation, supports Workspace Trust (Restricted Mode keeps syntax
+  highlighting while disabling process execution), and adds a Qore status bar menu, `Restart QLS`,
+  `Show Environment & Diagnostics`, `Run Current Qore File`, `Debug Current Qore File`,
+  `Select Qore Executable...`, and `Install Qore 3.0...` commands.
+- Adds `qore.diagnostics` (`"qore"` or `"syntax"`), `qore.moduleDir`, `qore.env`, and launch `cwd`/`env`
+  settings.
+- Fixes `AskForFilename` and `AskForProgram` debug prompts, reconfigures the debugger live when
+  `qore.executable` or `qore.debugAdapter` changes, and enables adapter logging automatically when
+  `logFilename` is configured.
 - Adds `qore.index.*` settings for QLS workspace indexing, the command run by reference-count code lenses, and
   doc-comment, indentation and bracket editing rules.
 
@@ -17,20 +28,36 @@ See [CHANGELOG.md](CHANGELOG.md) for older releases.
 
 ## Requirements
 
-Install Qore 3.0 or newer with its standard `astparser` binary module and `QLS` Qore module. A normal Qore 3
-installation includes both. Set `qore.executable` to the interpreter path when it is not available as `qore`
-on the VS Code process's `PATH`:
+Install **Qore 3.0 or newer** — see [qore.org/install](https://qore.org/install/) for platform packages and
+instructions:
+
+- **Linux (Debian/Ubuntu, Fedora/RHEL/openSUSE)**: The `qore` package pulls `qore-stdlib` (which includes the
+  `astparser` binary module and integrated `QLS` module). For debugging, also install the separate
+  `qore-debug-tools` package (which provides `qdbg-vsc-adapter`, `qdbg-server`, and `qdbg-remote`).
+- **macOS**: Install via Homebrew (`qoretechnologies/homebrew-qore`) or build from source. When VS Code is
+  launched from the Dock/Finder without shell `PATH` entries, the extension automatically checks
+  `/opt/homebrew/bin/qore`, `/usr/local/bin/qore`, and `/usr/bin/qore`.
+- **Windows**: Native Windows packages are not supported; use WSL with the Linux packages.
+
+Set `qore.executable` (or run **Qore: Select Qore Executable...**) when Qore 3.0+ is installed in a custom
+location:
 
 ```json
 {
     "qore.executable": "/usr/bin/qore",
-    "qore.useQLS": true
+    "qore.useQLS": true,
+    "qore.moduleDir": ["/path/to/extra/qore-modules"],
+    "qore.env": {
+        "LD_LIBRARY_PATH": "/path/to/qore/build"
+    }
 }
 ```
 
-The extension validates both the Qore version and `-l QLS` before starting the language server. It launches the
-configured interpreter directly, so paths containing spaces are supported and a different `qls` executable cannot
-be selected accidentally from `PATH`.
+The extension validates both the Qore version and `-l QLS` asynchronously before starting the language server.
+It launches the configured interpreter directly (without a shell), so paths containing spaces are supported and
+a different `qls` executable cannot be selected accidentally from `PATH`. In untrusted workspaces (Restricted
+Mode), syntax highlighting and editor rules remain active while QLS and debugging are disabled until the
+workspace is trusted.
 
 When testing an uninstalled Qore build, start VS Code with the build environment available. For example:
 
@@ -40,10 +67,10 @@ QORE_MODULE_DIR=/path/to/qore/build/modules/astparser:/path/to/qore/build/module
 code /path/to/workspace
 ```
 
-Debugging additionally requires `qdbg-vsc-adapter`, which is installed with Qore. The extension uses the path
-configured by `qore.debugAdapter`; otherwise it looks for the adapter beside the extension, then beside the Qore
-executable configured by `qore.executable`, so that the adapter of the same Qore installation is used, and then in
-`PATH`.
+Debugging requires `qdbg-vsc-adapter` (shipped in the `qore-debug-tools` subpackage on Debian/Ubuntu and RPM
+systems, or installed alongside `qore` in source and Homebrew builds). The extension uses the path configured
+by `qore.debugAdapter`; otherwise it looks for the adapter beside the extension, then beside the Qore executable
+configured by `qore.executable`, so that the adapter of the same Qore installation is used, and then in `PATH`.
 
 ## Features
 
@@ -106,6 +133,9 @@ These settings control indexing; changing them restarts QLS:
 - `qore.index.maxFileSize` Files larger than this many bytes are not indexed; `0` means no limit. [default=8 MiB]
 - `qore.index.treeCacheSize` Syntax trees of files that are not open are cached up to this many bytes of source;
   a syntax tree takes about 20 times the size of its source in memory. `0` disables the cache. [default=8 MiB]
+- `qore.diagnostics` Controls how QLS checks Qore files: `"qore"` runs full `qore --parse-only` checks on
+  standalone scripts (default), while `"syntax"` runs fast AST syntax checks only. Changing this setting
+  restarts QLS.
 
 For example, to also skip generated code and allow more memory for cached syntax trees:
 
@@ -173,7 +203,7 @@ The launch file data structure is explained by the following example:
             "type": "qore",
             "request": "launch",
             "name": "Ask for file name",
-            "program": "${workspaceFolder}/${command:AskForFilename}"
+            "program": "${command:AskForFilename}"
         },
         {
             "type": "qore",

@@ -149,10 +149,66 @@ describe('Qore 3 language assets', () => {
         assert.match('%Y', formats);
     });
 
+    it('matches Qore shebangs and mode lines in firstLine', () => {
+        const firstLine = new RegExp(packageJson.contributes.languages[0].firstLine);
+        for (const line of [
+            '#!/usr/bin/env qore',
+            '#!/usr/bin/env -S qore --enable-debug',
+            '#!/usr/bin/qore',
+            '#!/usr/bin/qore -x',
+            '#!/usr/local/bin/qore',
+            '#!/opt/homebrew/bin/qore',
+            '# -*- mode: qore; indent-tabs-mode: nil -*-',
+        ]) {
+            assert.match(line, firstLine, line);
+        }
+        for (const line of [
+            '#!/usr/bin/env python3',
+            '#!/opt/qore/venv/bin/python3',
+            '#!/bin/bash /home/qore/x',
+        ]) {
+            assert.doesNotMatch(line, firstLine, line);
+        }
+    });
+
+    it('declares workspace extensionKind and limited untrusted workspace support', () => {
+        assert.deepEqual(packageJson.extensionKind, ['workspace']);
+        const untrusted = packageJson.capabilities.untrustedWorkspaces;
+        assert.equal(untrusted.supported, 'limited');
+        for (const setting of ['qore.executable', 'qore.debugAdapter', 'qore.moduleDir', 'qore.env']) {
+            assert.ok(untrusted.restrictedConfigurations.includes(setting), `${setting} is restricted`);
+            assert.equal(packageJson.contributes.configuration.properties[setting].scope, 'machine-overridable');
+        }
+    });
+
+    it('declares QLS lifecycle, diagnostics, run/debug, and Qore installation commands', () => {
+        const commandIds = packageJson.contributes.commands.map((c: {command: string}) => c.command);
+        for (const id of [
+            'qore-vscode.startQLS',
+            'qore-vscode.stopQLS',
+            'qore-vscode.restartQLS',
+            'qore-vscode.selectQoreExecutable',
+            'qore-vscode.installQore',
+            'qore-vscode.showDiagnostics',
+            'qore-vscode.runCurrentFile',
+            'qore-vscode.debugCurrentFile',
+        ]) {
+            assert.ok(commandIds.includes(id), `missing command ${id}`);
+        }
+        assert.ok(packageJson.contributes.menus['editor/title'].some(
+            (m: {command: string}) => m.command === 'qore-vscode.runCurrentFile'));
+        assert.ok(packageJson.contributes.menus['editor/context'].some(
+            (m: {command: string}) => m.command === 'qore-vscode.debugCurrentFile'));
+    });
+
     it('ships modern snippets without legacy foreach syntax', () => {
         assert.equal(snippets.qore_foreach.body[0], 'foreach auto ${1:i} in (${2:a_list}) {');
         assert.equal(snippets.qore_enum.prefix, 'enum');
         assert.equal(snippets.qore_typedef.prefix, 'typedef');
+        assert.equal(snippets.qore_hashdecl.prefix, 'hashdecl');
+        assert.equal(snippets.qore_const.prefix, 'const');
+        assert.equal(snippets.qore_qtest.prefix, 'qtest');
+        assert.equal(snippets.qore_module.prefix, 'module');
         assert.equal(snippets.qore_assert.prefix, '@assert');
         assert.equal(snippets.qore_debug.prefix, '@debug');
     });

@@ -1,8 +1,27 @@
 # Changelog
 
-## 0.9.0 (2026-08-31)
+## 0.9.0 (Qore 3.0 release)
 
-- Requires Qore 3.0 or newer and validates the configured interpreter version before use.
+- Requires Qore 3.0 or newer and validates the configured interpreter version asynchronously without blocking
+  extension-host activation.
+- Automatically probes standard install directories (`/opt/homebrew/bin/qore`, `/usr/local/bin/qore`,
+  `/usr/bin/qore`) when `qore.executable` is left at `'qore'` and `PATH` has no Qore 3.0+ binary.
+- Distinguishes missing Qore, Qore 2.x upgrades, missing `QLS` (`qore-stdlib`), and missing `qdbg-vsc-adapter`
+  (`qore-debug-tools`), with actionable prompts to open `https://qore.org/install/` or select an executable.
+- Declares `extensionKind: ["workspace"]` and limited Workspace Trust support (`capabilities.untrustedWorkspaces`)
+  so Restricted Mode keeps syntax highlighting without spawning external processes.
+- Adds a Qore status bar item and quick menu, `Restart Qore Language Server (QLS)`, `Qore: Show Environment &
+  Diagnostics`, `Qore: Run Current Qore File` (with `--enable-debug` for `.qtest` files), `Qore: Debug Current
+  Qore File`, `Qore: Select Qore Executable...`, and `Qore: Install Qore 3.0...` commands.
+- Adds `qore.diagnostics` (`"qore"` or `"syntax"`), `qore.moduleDir`, `qore.env`, and launch `cwd`/`env`
+  settings, plus `hashdecl`, `const`, `qtest`, and `module` snippets.
+- Fixes `AskForFilename` and `AskForProgram` debug prompts (returning workspace file paths and remote
+  program IDs, and cancelling cleanly), reconfigures the debugger live on `qore.executable` /
+  `qore.debugAdapter` changes, logs the debug adapter command in a short form, and implies verbosity 1 when
+  `logFilename` is set.
+- Removes the unimplemented `programExplorer` debug view, fixes locale loading (`vscode.env.language`), and
+  broadens `#!` shebang detection.
+- Adds GitHub Actions CI (`npm test`, `npm run lint`, `npm run package`).
 - Migrated from the bundled `qls` submodule to Qore's integrated `QLS` module, including its integrated
   `astparser` dependency.
 - Launches `QLS::QLSServer` with the configured Qore interpreter directly, without a shell or a separate

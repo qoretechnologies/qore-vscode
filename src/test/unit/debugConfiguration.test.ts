@@ -46,4 +46,13 @@ describe('the debug configurations of the extension', () => {
             }
         }
     });
+
+    it('does not declare dead debug views or unused static debugger args', () => {
+        assert.equal(packageJson.contributes.views, undefined);
+        for (const debuggerContribution of debuggers) {
+            assert.equal(debuggerContribution.args, undefined);
+        }
+        const launchProps = (debuggers[0].configurationAttributes as {launch: {properties: {program: {default: string}}}}).launch.properties;
+        assert.equal(launchProps.program.default, '${command:AskForFilename}');
+    });
 });

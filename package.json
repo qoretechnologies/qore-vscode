@@ -48,6 +48,21 @@
         "onCommand:extension.qore-vscode.getProgram"
     ],
     "main": "dist/extension.js",
+    "extensionKind": [
+        "workspace"
+    ],
+    "capabilities": {
+        "untrustedWorkspaces": {
+            "supported": "limited",
+            "description": "Syntax highlighting, snippets, and editor rules work in Restricted Mode. Qore Language Server (QLS) and debugging require a trusted workspace.",
+            "restrictedConfigurations": [
+                "qore.executable",
+                "qore.debugAdapter",
+                "qore.moduleDir",
+                "qore.env"
+            ]
+        }
+    },
     "contributes": {
         "languages": [
             {
@@ -78,7 +93,7 @@
                     ".qstep",
                     ".qmc"
                 ],
-                "firstLine": "^((#.*mode:[ ]*qore)|(#!/usr/bin/env qore))",
+                "firstLine": "^((#.*mode:[ ]*qore)|(#!.*[/ ]qore(\\s|$)))",
                 "configuration": "./qore.configuration.json"
             }
         ],
@@ -101,9 +116,9 @@
             "properties": {
                 "qore.executable": {
                     "type": "string",
-                    "description": "Path to the Qore 3.0+ interpreter. Leave this as 'qore' to use PATH.",
+                    "description": "Path to the Qore 3.0+ interpreter. Leave this as 'qore' to search PATH and standard installation directories.",
                     "default": "qore",
-                    "scope": "window"
+                    "scope": "machine-overridable"
                 },
                 "qore.useQLS": {
                     "type": "boolean",
@@ -142,7 +157,7 @@
                     "type": "string",
                     "description": "Path to the Qore debug adapter script (qdbg-vsc-adapter); without it, the adapter next to the Qore executable is used.",
                     "default": null,
-                    "scope": "window"
+                    "scope": "machine-overridable"
                 },
                 "qore.index.excludeDirs": {
                     "type": [
@@ -176,6 +191,39 @@
                     "default": null,
                     "scope": "window",
                     "markdownDescription": "QLS keeps the syntax trees of recently used files that are not open in the editor up to this many bytes of source; a syntax tree takes about 20 times the size of its source in memory. `0` disables the cache. Leave unset to use the QLS default (8 MiB). Changing this setting restarts QLS."
+                },
+                "qore.diagnostics": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "qore",
+                        "syntax",
+                        null
+                    ],
+                    "default": null,
+                    "scope": "window",
+                    "markdownDescription": "Controls how QLS checks Qore files: `\"qore\"` runs full `qore --parse-only` type and parse diagnostics on standalone scripts (default), while `\"syntax\"` runs fast AST syntax checks only. Changing this setting restarts QLS."
+                },
+                "qore.moduleDir": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "default": [],
+                    "scope": "machine-overridable",
+                    "markdownDescription": "Additional directories prepended to `QORE_MODULE_DIR` for QLS, debugging, and running Qore files. Ignored in Restricted Mode. Changing this setting restarts QLS."
+                },
+                "qore.env": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    },
+                    "default": {},
+                    "scope": "machine-overridable",
+                    "markdownDescription": "Additional environment variables passed to QLS, the Qore debug adapter, and Qore run terminals (for example `LD_LIBRARY_PATH` or `QORE_CONNECTION_PROVIDERS`). Ignored in Restricted Mode. Changing this setting restarts QLS."
                 }
             }
         },
@@ -186,15 +234,6 @@
                 "editor.quickSuggestions": true
             }
         },
-        "views": {
-            "debug": [
-                {
-                    "id": "extension.qore-vscode.programExplorer",
-                    "name": "%program.explorer.view.name%",
-                    "when": "inDebugMode && showProgramScriptsExplorer"
-                }
-            ]
-        },
         "commands": [
             {
                 "command": "qore-vscode.stopQLS",
@@ -203,8 +242,60 @@
             {
                 "command": "qore-vscode.startQLS",
                 "title": "Start Qore Language Server (QLS)"
+            },
+            {
+                "command": "qore-vscode.restartQLS",
+                "title": "Restart Qore Language Server (QLS)"
+            },
+            {
+                "command": "qore-vscode.selectQoreExecutable",
+                "title": "Select Qore Executable...",
+                "category": "Qore"
+            },
+            {
+                "command": "qore-vscode.installQore",
+                "title": "Install Qore 3.0...",
+                "category": "Qore"
+            },
+            {
+                "command": "qore-vscode.showDiagnostics",
+                "title": "Show Environment & Diagnostics",
+                "category": "Qore"
+            },
+            {
+                "command": "qore-vscode.runCurrentFile",
+                "title": "Run Current Qore File",
+                "category": "Qore",
+                "icon": "$(play)"
+            },
+            {
+                "command": "qore-vscode.debugCurrentFile",
+                "title": "Debug Current Qore File",
+                "category": "Qore",
+                "icon": "$(debug-alt)"
             }
         ],
+        "menus": {
+            "editor/title": [
+                {
+                    "command": "qore-vscode.runCurrentFile",
+                    "when": "resourceLangId == qore",
+                    "group": "navigation"
+                }
+            ],
+            "editor/context": [
+                {
+                    "command": "qore-vscode.runCurrentFile",
+                    "when": "resourceLangId == qore",
+                    "group": "1_modification"
+                },
+                {
+                    "command": "qore-vscode.debugCurrentFile",
+                    "when": "resourceLangId == qore",
+                    "group": "1_modification"
+                }
+            ]
+        },
         "breakpoints": [
             {
                 "language": "qore"
@@ -215,9 +306,6 @@
                 "type": "qore",
                 "label": "Qore Debug",
                 "program": "qdbg-vsc-adapter",
-                "args": [
-                    "-vvv"
-                ],
                 "runtime": "qore",
                 "languages": [
                     "qore"
@@ -259,7 +347,7 @@
                             "program": {
                                 "type": "string",
                                 "description": "The Qore script to debug.",
-                                "default": "${workspaceFolder}/${command:AskForFilename}"
+                                "default": "${command:AskForFilename}"
                             },
                             "logFilename": {
                                 "type": "string",
@@ -305,6 +393,17 @@
                                     "type": "string"
                                 },
                                 "default": []
+                            },
+                            "cwd": {
+                                "type": "string",
+                                "description": "Working directory for the debugged program. Relative 'program' paths resolve against this directory."
+                            },
+                            "env": {
+                                "type": "object",
+                                "description": "Additional environment variables for the debugged program.",
+                                "additionalProperties": {
+                                    "type": "string"
+                                }
                             },
                             "stopOnEntry": {
                                 "type": "boolean",
@@ -393,7 +492,7 @@
                         "type": "qore",
                         "request": "launch",
                         "name": "Ask for file name",
-                        "program": "${workspaceFolder}/${command:AskForFilename}"
+                        "program": "${command:AskForFilename}"
                     },
                     {
                         "type": "qore",

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {describe, it} from 'node:test';
 
-import {getInitializationOptions, QLS_INIT_SETTINGS} from '../../initializationOptions';
+import {getInitializationOptions, QLS_DIAGNOSTICS_SETTING, QLS_INIT_SETTINGS} from '../../initializationOptions';
 
 function settings(values: {[key: string]: unknown}): (key: string) => unknown {
     return key => values[key];
@@ -26,11 +26,14 @@ describe('QLS initialization options', () => {
             excludeDirs: ['.git', 'build*'],
             maxFileSize: 4194304,
             treeCacheSize: 0,
-        })), {
+        }), 'syntax'), {
             excludeDirs: ['.git', 'build*'],
             maxIndexFileSize: 4194304,
             treeCacheSize: 0,
+            diagnostics: 'syntax',
         });
+        assert.deepEqual(getInitializationOptions(settings({}), 'qore'), {diagnostics: 'qore'});
+        assert.deepEqual(getInitializationOptions(settings({}), 'invalid'), {});
     });
 
     it('allows an empty exclude list to search all directories', () => {
@@ -67,5 +70,9 @@ describe('QLS initialization options', () => {
             assert.equal(property.default, null, `${key} defaults to the QLS default`);
             assert.ok(property.markdownDescription.includes('restarts QLS'), `${key} documents the restart`);
         }
+        const diagProp = properties[QLS_DIAGNOSTICS_SETTING];
+        assert.ok(diagProp, `${QLS_DIAGNOSTICS_SETTING} is declared`);
+        assert.equal(diagProp.default, null);
+        assert.ok(diagProp.markdownDescription.includes('restarts QLS'));
     });
 });
