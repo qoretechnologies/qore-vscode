@@ -76,6 +76,11 @@ import {
     QORE_INSTALL_URL,
     QoreInstallIssue,
 } from './qoreDiscovery';
+import {
+    QlsInstallRestartCoordinator,
+    QoreInstallWatcher,
+    stopBeforeEnvironmentInit,
+} from './qoreInstallWatch';
 import * as msg from './qore_message';
 import { SHOW_REFERENCES_COMMAND, showReferences } from './showReferences';
 import { findScript } from './utils';
@@ -100,6 +105,9 @@ let installPromptShownInSession: boolean = false;
 let pendingInstallIssue: QoreInstallIssue | undefined = undefined;
 let lastInstallIssue: QoreInstallIssue | undefined = undefined;
 let statusBarItem: StatusBarItem | undefined = undefined;
+let qoreInstallWatcher: QoreInstallWatcher | undefined = undefined;
+let qoreInstallRestartCoordinator: QlsInstallRestartCoordinator | undefined = undefined;
+let extensionDeactivated: boolean = false;
 
 /*
     Fallback connection value passed between AskForConnection and AskForProgram
@@ -239,7 +247,7 @@ async function showStatusMenuCommand(): Promise<void> {
     const items: Array<{label: string; description?: string; command: string}> = [];
     if (workspace.isTrusted) {
         if (qlsManager.started()) {
-            items.push({label: '$(refresh) Restart QLS', command: 'qore-vscode.restartQLS'});
+            items.push({label: '$(refresh) Restart Language Server', command: 'qore-vscode.restartQLS'});
             items.push({label: '$(debug-stop) Stop QLS', command: 'qore-vscode.stopQLS'});
         } else {
             items.push({label: '$(play) Start QLS', command: 'qore-vscode.startQLS'});
@@ -524,19 +532,92 @@ async function refreshDebuggerAvailability(parentSignal?: AbortSignal): Promise<
     }
 }
 
+function stopInstallWatcher(): void {
+    qoreInstallRestartCoordinator?.dispose();
+    qoreInstallRestartCoordinator = undefined;
+    qoreInstallWatcher?.dispose();
+    qoreInstallWatcher = undefined;
+}
+
+function startInstallWatcher(
+    launchCfg: QoreLaunchConfig,
+    version: string | undefined,
+    expectedGen: number,
+    expectedQlsGen: number,
+): void {
+    stopInstallWatcher();
+    if (extensionDeactivated) {
+        return;
+    }
+    const coordinator = new QlsInstallRestartCoordinator({
+        qlsManager,
+        launchCfg,
+        isTrusted: () => workspace.isTrusted,
+        isStillCurrent: () => !extensionDeactivated
+            && expectedGen === probeGeneration
+            && expectedQlsGen === qlsGeneration,
+        onVersionUpdated: newVersion => {
+            qoreVersion = newVersion;
+        },
+        onAfterRestart: () => {
+            if (!extensionDeactivated && expectedGen === probeGeneration && expectedQlsGen === qlsGeneration) {
+                void refreshDebuggerAvailability().then(() => updateStatusBar()).catch(() => undefined);
+            }
+            updateStatusBar();
+        },
+        onWarning: message => msg.warning(message),
+        onError: message => msg.error(message),
+        onLog: message => msg.logPlusConsole(message),
+    });
+    const watcher = new QoreInstallWatcher({
+        executable: launchCfg.getQoreExec(),
+        launchOptions: launchCfg.getLaunchOptions(),
+        currentVersion: version,
+        log: message => msg.logPlusConsole(message),
+        onRestartReady: info => coordinator.handleRestartReady(info),
+        onRestartFailed: info => coordinator.handleRestartFailed(info),
+    });
+    qoreInstallRestartCoordinator = coordinator;
+    qoreInstallWatcher = watcher;
+    void watcher.start().then(() => {
+        if (extensionDeactivated || qoreInstallWatcher !== watcher
+                || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+            watcher.dispose();
+            coordinator.dispose();
+        }
+    }).catch(err => {
+        msg.logPlusConsole(`Failed to start Qore installation watcher: ${String(err)}`);
+    });
+}
+
 async function initializeQoreEnvironment(
     context: ExtensionContext,
     options: {useQLS?: boolean; explicit?: boolean; stopFirst?: boolean} = {},
 ): Promise<void> {
+    if (extensionDeactivated) {
+        return;
+    }
     if (options.stopFirst) {
-        qlsProbeAbort?.abort();
-        ++qlsGeneration;
-        await qlsManager.stop();
-        qoreLaunchCfg = undefined;
-        qoreVersion = undefined;
+        const shouldContinue = await stopBeforeEnvironmentInit({
+            isDeactivated: () => extensionDeactivated,
+            stopCurrent: () => {
+                stopInstallWatcher();
+                qlsProbeAbort?.abort();
+                ++qlsGeneration;
+                return qlsManager.stop();
+            },
+            clearState: () => {
+                qoreLaunchCfg = undefined;
+                qoreVersion = undefined;
+            },
+        });
+        if (!shouldContinue) {
+            return;
+        }
     }
 
     if (!workspace.isTrusted) {
+        stopInstallWatcher();
         msg.log('Workspace is not trusted; Qore Language Server and debugging are disabled in Restricted Mode.');
         qoreLaunchCfg = undefined;
         qoreVersion = undefined;
@@ -574,7 +655,7 @@ async function initializeQoreEnvironment(
             {log: message => msg.logPlusConsole(message)},
             discoveryController.signal,
         );
-        if (generation !== probeGeneration || discovery.status === 'aborted') {
+        if (extensionDeactivated || generation !== probeGeneration || discovery.status === 'aborted') {
             return;
         }
 
@@ -644,7 +725,7 @@ async function initializeQoreEnvironment(
             DEFAULT_PROBE_TIMEOUT_MS,
             qlsController.signal,
         );
-        if (generation !== probeGeneration || myQlsGen !== qlsGeneration || qlsProbe.aborted) {
+        if (extensionDeactivated || generation !== probeGeneration || myQlsGen !== qlsGeneration || qlsProbe.aborted) {
             return;
         }
         if (!qlsProbe.ok && !qlsProbe.timedOut) {
@@ -659,11 +740,14 @@ async function initializeQoreEnvironment(
             if (qlsProbe.timedOut) {
                 msg.logPlusConsole('QLS pre-check timed out; attempting to start QLS anyway.');
             }
-            if (generation !== probeGeneration || myQlsGen !== qlsGeneration) {
+            if (extensionDeactivated || generation !== probeGeneration || myQlsGen !== qlsGeneration) {
                 return;
             }
             try {
                 await qlsManager.startWithLaunchConfig(qoreLaunchCfg);
+                if (!extensionDeactivated && generation === probeGeneration && myQlsGen === qlsGeneration && qlsManager.started()) {
+                    startInstallWatcher(qoreLaunchCfg, qoreVersion, generation, myQlsGen);
+                }
             } catch (error) {
                 msg.error(`Failed to start QLS: ${String(error)}`);
             }
@@ -695,6 +779,7 @@ function startQoreEnvironmentInit(
 function registerCommands(context: ExtensionContext): void {
     // stop QLS command (cancels only QLS startup/running client, leaving Qore discovery & debugger intact)
     context.subscriptions.push(commands.registerCommand('qore-vscode.stopQLS', async _config => {
+        stopInstallWatcher();
         qlsProbeAbort?.abort();
         ++qlsGeneration;
         await qlsManager.stop();
@@ -919,6 +1004,7 @@ function getExportApi() {
 }
 
 export async function activate(context: ExtensionContext) {
+    extensionDeactivated = false;
     extensionPathGlobal = context.extensionPath;
     setLocale();
 
@@ -974,6 +1060,11 @@ export async function activate(context: ExtensionContext) {
 
 // called when the extension is deactivated
 export function deactivate() {
+    extensionDeactivated = true;
+    ++probeGeneration;
+    ++qlsGeneration;
+    ++debuggerProbeGeneration;
+    stopInstallWatcher();
     activeProbeAbort?.abort();
     qlsProbeAbort?.abort();
     debuggerProbeAbort?.abort();
