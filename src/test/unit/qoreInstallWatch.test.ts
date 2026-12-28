@@ -39,6 +39,7 @@ import {
     QoreInstallWatcher,
     resolveExecutablePath,
     resolveMacLibraryPath,
+    stopBeforeEnvironmentInit,
 } from '../../qoreInstallWatch';
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -1168,5 +1169,54 @@ describe('QlsInstallRestartCoordinator (extension boundary: timeout, recovery, d
         assert.equal(await restartPromiseB, false);
         assert.equal(oldClientB.stopCount, 1);
         assert.equal(neverStartedB.startCount, 0, 'nothing may start after deactivate');
+    });
+
+    it('aborts manual or config stopFirst re-initialization when deactivated during stop()', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const stopStarted = deferred<void>();
+        const allowStopToFinish = deferred<void>();
+        const oldClient = new FakeQLSClient(
+            async () => undefined,
+            async () => {
+                stopStarted.resolve();
+                await allowStopToFinish.promise;
+            },
+        );
+        const manager = createFakeManager([oldClient]);
+        const launchCfg = new QoreLaunchConfig('/usr/bin/qore');
+        await manager.startWithLaunchConfig(launchCfg);
+
+        let deactivated = false;
+        let cleared = false;
+        const initPromise = stopBeforeEnvironmentInit({
+            isDeactivated: () => deactivated,
+            stopCurrent: () => manager.stop(),
+            clearState: () => {
+                cleared = true;
+            },
+        });
+
+        await stopStarted.promise;
+        deactivated = true;
+        allowStopToFinish.resolve();
+
+        assert.equal(await initPromise, false, 'must not continue initialization after deactivate during stopFirst');
+        assert.equal(oldClient.stopCount, 1);
+        assert.equal(cleared, true);
+
+        // Active (non-deactivated) stopFirst proceeds normally
+        const activeClient = new FakeQLSClient();
+        const activeManager = createFakeManager([activeClient]);
+        await activeManager.startWithLaunchConfig(launchCfg);
+        let activeCleared = false;
+        const ok = await stopBeforeEnvironmentInit({
+            isDeactivated: () => false,
+            stopCurrent: () => activeManager.stop(),
+            clearState: () => {
+                activeCleared = true;
+            },
+        });
+        assert.equal(ok, true);
+        assert.equal(activeClient.stopCount, 1);
+        assert.equal(activeCleared, true);
     });
 });

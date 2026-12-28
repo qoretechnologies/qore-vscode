@@ -79,6 +79,7 @@ import {
 import {
     QlsInstallRestartCoordinator,
     QoreInstallWatcher,
+    stopBeforeEnvironmentInit,
 } from './qoreInstallWatch';
 import * as msg from './qore_message';
 import { SHOW_REFERENCES_COMMAND, showReferences } from './showReferences';
@@ -597,12 +598,22 @@ async function initializeQoreEnvironment(
         return;
     }
     if (options.stopFirst) {
-        stopInstallWatcher();
-        qlsProbeAbort?.abort();
-        ++qlsGeneration;
-        await qlsManager.stop();
-        qoreLaunchCfg = undefined;
-        qoreVersion = undefined;
+        const shouldContinue = await stopBeforeEnvironmentInit({
+            isDeactivated: () => extensionDeactivated,
+            stopCurrent: () => {
+                stopInstallWatcher();
+                qlsProbeAbort?.abort();
+                ++qlsGeneration;
+                return qlsManager.stop();
+            },
+            clearState: () => {
+                qoreLaunchCfg = undefined;
+                qoreVersion = undefined;
+            },
+        });
+        if (!shouldContinue) {
+            return;
+        }
     }
 
     if (!workspace.isTrusted) {
@@ -644,7 +655,7 @@ async function initializeQoreEnvironment(
             {log: message => msg.logPlusConsole(message)},
             discoveryController.signal,
         );
-        if (generation !== probeGeneration || discovery.status === 'aborted') {
+        if (extensionDeactivated || generation !== probeGeneration || discovery.status === 'aborted') {
             return;
         }
 
@@ -714,7 +725,7 @@ async function initializeQoreEnvironment(
             DEFAULT_PROBE_TIMEOUT_MS,
             qlsController.signal,
         );
-        if (generation !== probeGeneration || myQlsGen !== qlsGeneration || qlsProbe.aborted) {
+        if (extensionDeactivated || generation !== probeGeneration || myQlsGen !== qlsGeneration || qlsProbe.aborted) {
             return;
         }
         if (!qlsProbe.ok && !qlsProbe.timedOut) {
@@ -729,12 +740,12 @@ async function initializeQoreEnvironment(
             if (qlsProbe.timedOut) {
                 msg.logPlusConsole('QLS pre-check timed out; attempting to start QLS anyway.');
             }
-            if (generation !== probeGeneration || myQlsGen !== qlsGeneration) {
+            if (extensionDeactivated || generation !== probeGeneration || myQlsGen !== qlsGeneration) {
                 return;
             }
             try {
                 await qlsManager.startWithLaunchConfig(qoreLaunchCfg);
-                if (generation === probeGeneration && myQlsGen === qlsGeneration && qlsManager.started()) {
+                if (!extensionDeactivated && generation === probeGeneration && myQlsGen === qlsGeneration && qlsManager.started()) {
                     startInstallWatcher(qoreLaunchCfg, qoreVersion, generation, myQlsGen);
                 }
             } catch (error) {

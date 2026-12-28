@@ -1268,3 +1268,19 @@ export class QlsInstallRestartCoordinator {
         this.restartAbort = undefined;
     }
 }
+
+export interface StopBeforeInitDeps {
+    isDeactivated: () => boolean;
+    stopCurrent: () => Promise<void>;
+    clearState: () => void;
+}
+
+//! Runs the stopFirst pre-initialization phase and returns false if the extension deactivated while awaiting stop()
+export async function stopBeforeEnvironmentInit(deps: StopBeforeInitDeps): Promise<boolean> {
+    if (deps.isDeactivated()) {
+        return false;
+    }
+    await deps.stopCurrent();
+    deps.clearState();
+    return !deps.isDeactivated();
+}
