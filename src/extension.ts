@@ -76,6 +76,10 @@ import {
     QORE_INSTALL_URL,
     QoreInstallIssue,
 } from './qoreDiscovery';
+import {
+    formatRestartFailureMessage,
+    QoreInstallWatcher,
+} from './qoreInstallWatch';
 import * as msg from './qore_message';
 import { SHOW_REFERENCES_COMMAND, showReferences } from './showReferences';
 import { findScript } from './utils';
@@ -100,6 +104,8 @@ let installPromptShownInSession: boolean = false;
 let pendingInstallIssue: QoreInstallIssue | undefined = undefined;
 let lastInstallIssue: QoreInstallIssue | undefined = undefined;
 let statusBarItem: StatusBarItem | undefined = undefined;
+let qoreInstallWatcher: QoreInstallWatcher | undefined = undefined;
+let installRestartWarningShown: boolean = false;
 
 /*
     Fallback connection value passed between AskForConnection and AskForProgram
@@ -239,7 +245,7 @@ async function showStatusMenuCommand(): Promise<void> {
     const items: Array<{label: string; description?: string; command: string}> = [];
     if (workspace.isTrusted) {
         if (qlsManager.started()) {
-            items.push({label: '$(refresh) Restart QLS', command: 'qore-vscode.restartQLS'});
+            items.push({label: '$(refresh) Restart Language Server', command: 'qore-vscode.restartQLS'});
             items.push({label: '$(debug-stop) Stop QLS', command: 'qore-vscode.stopQLS'});
         } else {
             items.push({label: '$(play) Start QLS', command: 'qore-vscode.startQLS'});
@@ -524,11 +530,92 @@ async function refreshDebuggerAvailability(parentSignal?: AbortSignal): Promise<
     }
 }
 
+function stopInstallWatcher(): void {
+    qoreInstallWatcher?.dispose();
+    qoreInstallWatcher = undefined;
+    installRestartWarningShown = false;
+}
+
+function startInstallWatcher(
+    launchCfg: QoreLaunchConfig,
+    version: string | undefined,
+    expectedGen: number,
+    expectedQlsGen: number,
+): void {
+    stopInstallWatcher();
+    const watcher = new QoreInstallWatcher({
+        executable: launchCfg.getQoreExec(),
+        launchOptions: launchCfg.getLaunchOptions(),
+        currentVersion: version,
+        log: message => msg.logPlusConsole(message),
+        onRestartReady: async info => {
+            if (!workspace.isTrusted || !qlsManager.started()
+                    || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+                return false;
+            }
+            const qlsProbe = await probeQLSAsync(
+                launchCfg.getQoreExec(),
+                launchCfg.getLaunchOptions(),
+                DEFAULT_PROBE_TIMEOUT_MS,
+            );
+            if (!workspace.isTrusted || !qlsManager.started()
+                    || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+                return false;
+            }
+            if (!qlsProbe.ok && !qlsProbe.timedOut) {
+                if (!installRestartWarningShown) {
+                    installRestartWarningShown = true;
+                    msg.warning(
+                        `Qore installation changed to ${info.version} at '${info.resolvedExecutable}', `
+                        + 'but the QLS module could not load. Keeping the existing Qore Language Server running.',
+                    );
+                }
+                return false;
+            }
+            installRestartWarningShown = false;
+            msg.logPlusConsole(
+                `Qore installation changed (${info.previousVersion ?? 'unknown'} -> ${info.version}); `
+                + 'restarting Qore Language Server.',
+            );
+            try {
+                await qlsManager.stop();
+                if (!workspace.isTrusted || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+                    return false;
+                }
+                qoreVersion = info.version;
+                await qlsManager.startWithLaunchConfig(launchCfg);
+                void refreshDebuggerAvailability().then(() => updateStatusBar()).catch(() => undefined);
+                updateStatusBar();
+                return true;
+            } catch (error) {
+                msg.error(`Failed to restart QLS after Qore installation change: ${String(error)}`);
+                updateStatusBar();
+                return false;
+            }
+        },
+        onRestartFailed: info => {
+            if (!installRestartWarningShown) {
+                installRestartWarningShown = true;
+                msg.warning(formatRestartFailureMessage(info));
+            }
+        },
+    });
+    qoreInstallWatcher = watcher;
+    void watcher.start().then(() => {
+        if (qoreInstallWatcher !== watcher || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+            watcher.dispose();
+        }
+    }).catch(err => {
+        msg.logPlusConsole(`Failed to start Qore installation watcher: ${String(err)}`);
+    });
+}
+
 async function initializeQoreEnvironment(
     context: ExtensionContext,
     options: {useQLS?: boolean; explicit?: boolean; stopFirst?: boolean} = {},
 ): Promise<void> {
     if (options.stopFirst) {
+        stopInstallWatcher();
         qlsProbeAbort?.abort();
         ++qlsGeneration;
         await qlsManager.stop();
@@ -537,6 +624,7 @@ async function initializeQoreEnvironment(
     }
 
     if (!workspace.isTrusted) {
+        stopInstallWatcher();
         msg.log('Workspace is not trusted; Qore Language Server and debugging are disabled in Restricted Mode.');
         qoreLaunchCfg = undefined;
         qoreVersion = undefined;
@@ -664,6 +752,9 @@ async function initializeQoreEnvironment(
             }
             try {
                 await qlsManager.startWithLaunchConfig(qoreLaunchCfg);
+                if (generation === probeGeneration && myQlsGen === qlsGeneration && qlsManager.started()) {
+                    startInstallWatcher(qoreLaunchCfg, qoreVersion, generation, myQlsGen);
+                }
             } catch (error) {
                 msg.error(`Failed to start QLS: ${String(error)}`);
             }
@@ -695,6 +786,7 @@ function startQoreEnvironmentInit(
 function registerCommands(context: ExtensionContext): void {
     // stop QLS command (cancels only QLS startup/running client, leaving Qore discovery & debugger intact)
     context.subscriptions.push(commands.registerCommand('qore-vscode.stopQLS', async _config => {
+        stopInstallWatcher();
         qlsProbeAbort?.abort();
         ++qlsGeneration;
         await qlsManager.stop();
@@ -974,6 +1066,7 @@ export async function activate(context: ExtensionContext) {
 
 // called when the extension is deactivated
 export function deactivate() {
+    stopInstallWatcher();
     activeProbeAbort?.abort();
     qlsProbeAbort?.abort();
     debuggerProbeAbort?.abort();

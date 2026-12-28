@@ -115,7 +115,8 @@ Click the **Qore** status bar item to open a quick menu, or run commands from th
 | --- | --- |
 | **Qore: Run Current Qore File** | Runs the active Qore file as a VS Code task (passes `--enable-debug` for `.qtest` files). Also available from the editor title play button and context menu. |
 | **Qore: Debug Current Qore File** | Starts a `launch` debug session for the active Qore file. Also available from the editor context menu. |
-| **Start / Stop / Restart Qore Language Server (QLS)** | Controls the QLS language server process. |
+| **Qore: Restart Language Server** | Restarts the Qore Language Server (QLS); also triggered automatically when Qore or `libqore` is reinstalled. |
+| **Start / Stop Qore Language Server (QLS)** | Starts or stops the QLS language server process. |
 | **Qore: Show Environment & Diagnostics** | Prints resolved Qore/adapter paths, version, QLS status, and effective environment to the **Qore** Output channel. |
 | **Qore: Select Qore Executable...** | Validates and saves a Qore 3.0+ interpreter path to User settings. |
 | **Qore: Install Qore 3.0...** | Opens [qore.org/install](https://qore.org/install/). |

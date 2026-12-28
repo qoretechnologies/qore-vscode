@@ -195,6 +195,15 @@ describe('Qore 3 language assets', () => {
         ]) {
             assert.ok(commandIds.includes(id), `missing command ${id}`);
         }
+        const restartCmd = packageJson.contributes.commands.find(
+            (c: {command: string}) => c.command === 'qore-vscode.restartQLS');
+        assert.equal(restartCmd?.category, 'Qore');
+        assert.equal(restartCmd?.title, 'Restart Language Server');
+        const packageLock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'));
+        assert.equal(packageLock.version, packageJson.version);
+        assert.equal(packageLock.packages[''].version, packageJson.version);
+        const changelog = readFileSync(resolve(root, 'CHANGELOG.md'), 'utf8');
+        assert.match(changelog, new RegExp(`^## ${packageJson.version.replace(/\./g, '\\.')}\\b`, 'm'));
         assert.ok(packageJson.contributes.menus['editor/title'].some(
             (m: {command: string}) => m.command === 'qore-vscode.runCurrentFile'));
         assert.ok(packageJson.contributes.menus['editor/context'].some(
