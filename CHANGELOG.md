@@ -3,9 +3,10 @@
 ## 0.9.1
 
 - Adds the **Qore: Restart Language Server** command (`qore-vscode.restartQLS`) to restart QLS on demand (#50).
-- Watches the active `qore` executable and its `libqore` shared library (including symbolic links) via file-system
-  watches with no polling, and automatically restarts QLS once a new Qore installation has settled and starts cleanly;
-  if the new Qore cannot start, the existing language server stays running and a single warning is shown (#50).
+- Watches the active `qore` executable and its `libqore` shared library (including symbolic links and parent
+  directories) via file-system watches with no polling, and automatically restarts QLS once changes settle (10 s
+  quiet window) and the new Qore starts and loads QLS cleanly; if the new Qore cannot start or times out, the
+  existing language server stays running and a single warning is shown (#50).
 
 ## 0.9.0 (Qore 3.0 release)
 

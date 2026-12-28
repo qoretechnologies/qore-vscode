@@ -1,6 +1,7 @@
 /* qoreInstallWatch.test.ts Copyright 2026 Qore Technologies, s.r.o. */
 
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import {
     chmodSync,
     mkdtempSync,
@@ -9,15 +10,20 @@ import {
     rmSync,
     symlinkSync,
     unlinkSync,
+    watch,
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import type { LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
 
-import { AsyncProbeResult, runProbeAsync } from '../../qoreChecks';
+import { QLSClient, QLSManager } from '../../QLSManager';
+import { QoreLaunchConfig } from '../../QoreLaunchConfig';
+import { AsyncProbeResult, ComponentProbeResult, runProbeAsync } from '../../qoreChecks';
 import {
     captureFileIdentity,
+    DEFAULT_SETTLE_MS,
     discoverWatchedTargets,
     fileIdentityEquals,
     findCandidateLibqorePaths,
@@ -27,12 +33,15 @@ import {
     parseLddOutput,
     parseOtoolLOutput,
     parseOtoolRpaths,
+    QlsInstallRestartCoordinator,
     QoreInstallChangeInfo,
     QoreInstallFailureInfo,
     QoreInstallWatcher,
     resolveExecutablePath,
     resolveMacLibraryPath,
 } from '../../qoreInstallWatch';
+
+const TEST_TIMEOUT_MS = 15_000;
 
 function okProbe(stdout: string): AsyncProbeResult {
     return {status: 0, signal: null, stdout, stderr: '', timedOut: false, aborted: false};
@@ -64,7 +73,7 @@ function atomicSymlink(linkTarget: string, linkPath: string): void {
     renameSync(tmp, linkPath);
 }
 
-function waitFor(condition: () => boolean, timeoutMs = 4000, stepMs = 20): Promise<void> {
+function waitFor(condition: () => boolean, timeoutMs = 6000, stepMs = 20): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     return new Promise((resolve, reject) => {
         const tick = () => {
@@ -86,8 +95,76 @@ function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+interface Deferred<T> {
+    promise: Promise<T>;
+    resolve(value: T): void;
+    reject(error: Error): void;
+}
+
+function deferred<T>(): Deferred<T> {
+    let resolvePromise: (value: T) => void = () => undefined;
+    let rejectPromise: (error: Error) => void = () => undefined;
+    const promise = new Promise<T>((resolve, reject) => {
+        resolvePromise = resolve;
+        rejectPromise = reject;
+    });
+    return {promise, resolve: resolvePromise, reject: rejectPromise};
+}
+
+class FakeQLSClient implements QLSClient {
+    startCount = 0;
+    stopCount = 0;
+
+    constructor(
+        private readonly onStart: () => Promise<void> = async () => undefined,
+        private readonly onStop: () => Promise<void> = async () => undefined,
+    ) {}
+
+    async start(): Promise<void> {
+        ++this.startCount;
+        return this.onStart();
+    }
+
+    async stop(): Promise<void> {
+        ++this.stopCount;
+        return this.onStop();
+    }
+
+    async sendRequest(): Promise<unknown> {
+        return null;
+    }
+
+    async sendNotification(): Promise<void> {
+        return undefined;
+    }
+}
+
+function createFakeManager(clients: FakeQLSClient[]): QLSManager {
+    let idx = 0;
+    return new QLSManager({
+        createClient(): QLSClient {
+            const c = clients[idx++];
+            assert.ok(c, `expected fake client #${idx}`);
+            return c;
+        },
+        getClientOptions(): LanguageClientOptions {
+            return {} as LanguageClientOptions;
+        },
+        getServerOptions(): ServerOptions {
+            return {} as ServerOptions;
+        },
+        log(): void {
+            return undefined;
+        },
+    });
+}
+
 describe('Qore installation path discovery (Linux and macOS)', () => {
-    it('matches libqore library filenames on Linux, macOS, and Windows', () => {
+    it('uses a 10 s default settle window for slow installations', {timeout: TEST_TIMEOUT_MS}, () => {
+        assert.equal(DEFAULT_SETTLE_MS, 10_000);
+    });
+
+    it('matches libqore library filenames on Linux, macOS, and Windows', {timeout: TEST_TIMEOUT_MS}, () => {
         assert.equal(isLibqoreFilename('libqore.so', 'linux'), true);
         assert.equal(isLibqoreFilename('libqore.so.20', 'linux'), true);
         assert.equal(isLibqoreFilename('libqore.so.20.0.0', 'linux'), true);
@@ -103,7 +180,7 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
         assert.equal(isLibqoreFilename('qore-20.dll', 'win32'), true);
     });
 
-    it('parses Linux ldd output including multiarch and custom LD_LIBRARY_PATH entries', () => {
+    it('parses Linux ldd output including multiarch, spaces, and custom LD_LIBRARY_PATH entries', {timeout: TEST_TIMEOUT_MS}, () => {
         const lddOutput = [
             '\tlinux-vdso.so.1 (0x00007ffc12340000)',
             '\tlibqore.so.20 => /usr/lib64/libqore.so.20 (0x00007f0000000000)',
@@ -114,15 +191,24 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
 
         const debianLdd = '\tlibqore.so.20 => /lib/x86_64-linux-gnu/libqore.so.20 (0x00007f00)\n';
         assert.deepEqual(parseLddOutput(debianLdd), ['/lib/x86_64-linux-gnu/libqore.so.20']);
+
+        const spacedLdd = '\tlibqore.so.20 => /opt/My Qore/lib/libqore.so.20 (0x00007f00)\n';
+        assert.deepEqual(parseLddOutput(spacedLdd), ['/opt/My Qore/lib/libqore.so.20']);
     });
 
-    it('parses macOS otool -L and otool -l LC_RPATH output', () => {
+    it('parses macOS otool -L (including paths with spaces) and otool -l LC_RPATH output', {timeout: TEST_TIMEOUT_MS}, () => {
         const otoolL = [
             '/opt/homebrew/bin/qore:',
             '\t@rpath/libqore.20.dylib (compatibility version 20.0.0, current version 20.0.0)',
+            '\t/Applications/My Qore/lib/libqore.21.dylib (compatibility version 21.0.0, current version 21.0.0)',
+            '\t@loader_path/../My Libs/libqore.22.dylib (compatibility version 22.0.0, current version 22.0.0)',
             '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)',
         ].join('\n');
-        assert.deepEqual(parseOtoolLOutput(otoolL), ['@rpath/libqore.20.dylib']);
+        assert.deepEqual(parseOtoolLOutput(otoolL), [
+            '@rpath/libqore.20.dylib',
+            '/Applications/My Qore/lib/libqore.21.dylib',
+            '@loader_path/../My Libs/libqore.22.dylib',
+        ]);
 
         const otoolSmallL = [
             'Load command 18',
@@ -135,33 +221,48 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
             'Load command 20',
             '          cmd LC_RPATH',
             '      cmdsize 48',
-            '         path /opt/homebrew/opt/qore/lib (offset 12)',
+            '         path /Applications/My Qore/lib (offset 12)',
         ].join('\n');
         assert.deepEqual(parseOtoolRpaths(otoolSmallL), [
             '@loader_path/../lib',
-            '/opt/homebrew/opt/qore/lib',
+            '/Applications/My Qore/lib',
         ]);
     });
 
-    it('resolves macOS absolute, @loader_path, @executable_path, and @rpath library paths', () => {
+    it('resolves macOS paths with DYLD_LIBRARY_PATH before absolute install names, plus @loader_path and @rpath', {timeout: TEST_TIMEOUT_MS}, () => {
         const existing = new Set([
             '/opt/homebrew/Cellar/qore/3.0.0/lib/libqore.20.dylib',
             '/opt/homebrew/opt/qore/lib/libqore.20.dylib',
+            '/Applications/My Qore/lib/libqore.20.dylib',
             '/usr/local/lib/libqore.20.dylib',
             '/custom/dyld/libqore.20.dylib',
         ]);
         const fileExists = (p: string) => existing.has(p);
 
+        // DYLD_LIBRARY_PATH takes precedence even when the recorded absolute install name also exists
         assert.equal(
             resolveMacLibraryPath(
                 '/opt/homebrew/opt/qore/lib/libqore.20.dylib',
                 '/opt/homebrew/bin/qore',
                 '/opt/homebrew/Cellar/qore/3.0.0/bin/qore',
                 [],
+                {DYLD_LIBRARY_PATH: '/custom/dyld'},
+                fileExists,
+            ),
+            '/custom/dyld/libqore.20.dylib',
+        );
+
+        // Absolute install name with spaces when DYLD_LIBRARY_PATH is unset
+        assert.equal(
+            resolveMacLibraryPath(
+                '/Applications/My Qore/lib/libqore.20.dylib',
+                '/Applications/My Qore/bin/qore',
+                '/Applications/My Qore/bin/qore',
+                [],
                 {},
                 fileExists,
             ),
-            '/opt/homebrew/opt/qore/lib/libqore.20.dylib',
+            '/Applications/My Qore/lib/libqore.20.dylib',
         );
 
         assert.equal(
@@ -201,7 +302,7 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
         );
     });
 
-    it('computes Linux and macOS candidate library directories from executable paths and env', () => {
+    it('computes Linux and macOS candidate library directories from executable paths and env', {timeout: TEST_TIMEOUT_MS}, () => {
         const linuxDirs = getCandidateLibraryDirs('/usr/bin/qore', '/usr/bin/qore', 'linux', {
             LD_LIBRARY_PATH: '/opt/custom/lib',
         });
@@ -222,7 +323,7 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
         assert.ok(macDirs.includes('/opt/homebrew/opt/qore/lib'));
     });
 
-    it('discovers Linux targets via ldd and macOS targets via otool with symlink resolution', async () => {
+    it('discovers Linux targets via ldd and macOS targets via otool with symlink resolution', {timeout: TEST_TIMEOUT_MS}, async () => {
         const linuxTargets = await discoverWatchedTargets('/usr/bin/qore', {shell: false}, {
             platform: 'linux',
             runner: async (cmd, args) => {
@@ -279,7 +380,7 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
         ]);
     });
 
-    it('resolves non-absolute executable names via PATH and finds candidate libqore files', () => {
+    it('resolves non-absolute executable names via PATH and finds candidate libqore files', {timeout: TEST_TIMEOUT_MS}, () => {
         const resolved = resolveExecutablePath(
             'qore',
             '/nonexistent:/opt/qore/bin:/usr/bin',
@@ -305,7 +406,7 @@ describe('Qore installation path discovery (Linux and macOS)', () => {
 });
 
 describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling)', () => {
-    it('restarts once after replacing the stand-in qore executable and ignores unrelated files', async () => {
+    it('restarts once after replacing the stand-in qore executable and ignores unrelated files', {timeout: TEST_TIMEOUT_MS}, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qore-watch-exec-'));
         const binDir = join(root, 'bin');
         const libDir = join(root, 'lib');
@@ -356,10 +457,12 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             assert.equal(setIntervalCalls, 0, 'watcher must never poll with setInterval');
             assert.ok(watcher.getWatchedDirectories().includes(binDir));
             assert.ok(watcher.getWatchedDirectories().includes(libDir));
+            assert.ok(watcher.getWatchedDirectories().includes(root));
 
-            // Unrelated files in binDir and libDir must not trigger any restart
+            // Unrelated files in binDir, libDir, and root must not trigger any restart
             writeFileSync(join(binDir, 'other-tool'), 'x');
             writeFileSync(join(libDir, 'libother.so'), 'y');
+            writeFileSync(join(root, 'unrelated.txt'), 'z');
             await sleep(250);
             assert.equal(restarts.length, 0);
             assert.equal(failures.length, 0);
@@ -375,11 +478,153 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
         } finally {
             (globalThis as unknown as {setInterval: typeof setInterval}).setInterval = origSetInterval;
             watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
             rmSync(root, {recursive: true, force: true});
         }
     });
 
-    it('restarts when a symlinked libqore target is replaced and when the symlink is retargeted across directories', async () => {
+    it('re-arms inner watches when bin or lib directories are renamed, removed, or recreated', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const root = mkdtempSync(join(tmpdir(), 'qore-watch-dir-'));
+        const binDir = join(root, 'bin');
+        const libDir = join(root, 'lib');
+        mkdirSync(binDir);
+        mkdirSync(libDir);
+
+        const qoreExec = join(binDir, 'qore');
+        const libFile = join(libDir, 'libqore.so.20');
+        const versionFile = join(root, 'version.txt');
+        writeFileSync(versionFile, '3.0.0\n');
+        atomicWrite(libFile, 'L0');
+        installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n`);
+
+        const restarts: QoreInstallChangeInfo[] = [];
+        const failures: QoreInstallFailureInfo[] = [];
+        const watcher = new QoreInstallWatcher({
+            executable: qoreExec,
+            launchOptions: {shell: false, env: {PATH: process.env.PATH ?? ''}},
+            currentVersion: '3.0.0',
+            settleMs: 120,
+            onRestartReady: async info => {
+                restarts.push(info);
+                return true;
+            },
+            onRestartFailed: info => {
+                failures.push(info);
+            },
+            deps: {
+                platform: 'linux',
+                runner: async (cmd, args, opts, timeout, sig) => {
+                    if (cmd === 'ldd') {
+                        return failProbe(1, 'not a dynamic executable');
+                    }
+                    return runProbeAsync(cmd, args, opts, timeout, sig);
+                },
+            },
+        });
+
+        try {
+            assert.equal(await watcher.start(), true);
+
+            // 1. Rename bin -> previous, recreate bin with new qore (directory replacement)
+            writeFileSync(versionFile, '3.0.1\n');
+            renameSync(binDir, join(root, 'previous-bin'));
+            mkdirSync(binDir);
+            installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n#B\n`);
+            await waitFor(() => restarts.length === 1);
+            assert.equal(restarts[0].version, '3.0.1');
+
+            // 2. Replace qore inside the newly recreated bin directory (proves inner watch re-armed on new inode)
+            writeFileSync(versionFile, '3.0.2\n');
+            installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n#C\n`);
+            await waitFor(() => restarts.length === 2);
+            assert.equal(restarts[1].version, '3.0.2');
+
+            // 3. Remove and recreate lib directory with new libqore
+            writeFileSync(versionFile, '3.0.3\n');
+            rmSync(libDir, {recursive: true, force: true});
+            mkdirSync(libDir);
+            atomicWrite(libFile, 'L1');
+            await waitFor(() => restarts.length === 3);
+            assert.equal(restarts[2].version, '3.0.3');
+
+            // 4. Replace libqore inside the recreated lib directory (proves inner lib watch re-armed on new inode)
+            writeFileSync(versionFile, '3.0.4\n');
+            atomicWrite(libFile, 'L2');
+            await waitFor(() => restarts.length === 4);
+            assert.equal(restarts[3].version, '3.0.4');
+            assert.equal(failures.length, 0);
+        } finally {
+            watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
+            rmSync(root, {recursive: true, force: true});
+        }
+    });
+
+    it('re-arms after a directory watcher emits an error event', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const root = mkdtempSync(join(tmpdir(), 'qore-watch-err-'));
+        const binDir = join(root, 'bin');
+        mkdirSync(binDir);
+        const qoreExec = join(binDir, 'qore');
+        installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.0\n');
+
+        let binWatchCount = 0;
+        let firstBinWatcher: EventEmitter | undefined;
+        const wrappedWatch = ((target: string, opts: unknown, listener: unknown) => {
+            const w = watch(target, opts as {persistent?: boolean}, listener as (ev: string, fn: string | null) => void);
+            if (target === binDir) {
+                ++binWatchCount;
+                if (binWatchCount === 1) {
+                    firstBinWatcher = w;
+                }
+            }
+            return w;
+        }) as typeof watch;
+
+        const restarts: QoreInstallChangeInfo[] = [];
+        const watcher = new QoreInstallWatcher({
+            executable: qoreExec,
+            launchOptions: {shell: false, env: {PATH: process.env.PATH ?? ''}},
+            currentVersion: '3.0.0',
+            settleMs: 120,
+            onRestartReady: async info => {
+                restarts.push(info);
+                return true;
+            },
+            onRestartFailed: info => {
+                assert.fail(`unexpected failure: ${formatRestartFailureMessage(info)}`);
+            },
+            deps: {
+                platform: 'linux',
+                fs: {watch: wrappedWatch},
+                runner: async (cmd, args, opts, timeout, sig) => {
+                    if (cmd === 'ldd') {
+                        return failProbe(1, 'not a dynamic executable');
+                    }
+                    return runProbeAsync(cmd, args, opts, timeout, sig);
+                },
+            },
+        });
+
+        try {
+            assert.equal(await watcher.start(), true);
+            assert.ok(firstBinWatcher);
+            assert.equal(binWatchCount, 1);
+
+            // Simulate a watcher error on binDir; watcher must re-arm a fresh handle
+            firstBinWatcher.emit('error', new Error('simulated watch error'));
+            await waitFor(() => binWatchCount >= 2);
+
+            installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.1\n');
+            await waitFor(() => restarts.length === 1);
+            assert.equal(restarts[0].version, '3.0.1');
+        } finally {
+            watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
+            rmSync(root, {recursive: true, force: true});
+        }
+    });
+
+    it('restarts when a symlinked libqore target is replaced and when the symlink is retargeted across directories', {timeout: TEST_TIMEOUT_MS}, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qore-watch-symlink-'));
         const binDir = join(root, 'bin');
         const libDir = join(root, 'lib');
@@ -401,7 +646,6 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
         symlinkSync(targetV1, libLink);
         installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n`);
 
-        // Verify FileIdentity captures symlink target and resolved path
         const idBefore = captureFileIdentity(libLink);
         assert.equal(idBefore.exists, true);
         assert.equal(idBefore.linkTarget, targetV1);
@@ -453,7 +697,6 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             assert.equal(fileIdentityEquals(idBefore, idAfter), false);
             assert.equal(idAfter.realPath, targetV2);
 
-            // Wait briefly for post-restart watch refresh, then verify cellarV2 is now watched too
             await waitFor(() => watcher.getWatchedDirectories().includes(cellarV2));
             writeFileSync(versionFile, '3.0.2\n');
             atomicWrite(targetV2, 'v2-patched');
@@ -461,11 +704,12 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             assert.equal(restarts[2].version, '3.0.2');
         } finally {
             watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
             rmSync(root, {recursive: true, force: true});
         }
     });
 
-    it('waits for multi-file installation changes to settle before restarting once', async () => {
+    it('waits for multi-file installation changes to settle before restarting once', {timeout: TEST_TIMEOUT_MS}, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qore-watch-settle-'));
         const binDir = join(root, 'bin');
         const libDir = join(root, 'lib');
@@ -485,7 +729,7 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             executable: qoreExec,
             launchOptions: {shell: false, env: {PATH: process.env.PATH ?? ''}},
             currentVersion: '3.0.0',
-            settleMs: 200,
+            settleMs: 220,
             onRestartReady: async info => {
                 restarts.push(info);
                 return true;
@@ -508,13 +752,13 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
         try {
             assert.equal(await watcher.start(), true);
 
-            // Simulate a multi-step installation: first write lib, then update symlink, then replace qore
+            // Simulate a multi-step installation faster than settleMs
             atomicWrite(libFile, 'v2-part1');
-            await sleep(70);
+            await sleep(80);
             const libFileNew = join(libDir, 'libqore.so.20.0.1');
             atomicWrite(libFileNew, 'v2-part2');
             atomicSymlink('libqore.so.20.0.1', libLink);
-            await sleep(70);
+            await sleep(80);
             installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.1\n');
 
             await waitFor(() => restarts.length === 1);
@@ -525,11 +769,90 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             assert.equal(restarts[0].version, '3.0.1');
         } finally {
             watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
             rmSync(root, {recursive: true, force: true});
         }
     });
 
-    it('keeps the old server and notifies once if the new Qore cannot start, then recovers when fixed', async () => {
+    it('never loses a file change that arrives during onRestartReady and runs a follow-up check onto the final files', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const root = mkdtempSync(join(tmpdir(), 'qore-watch-during-'));
+        const binDir = join(root, 'bin');
+        const libDir = join(root, 'lib');
+        mkdirSync(binDir);
+        mkdirSync(libDir);
+
+        const qoreExec = join(binDir, 'qore');
+        const libFile = join(libDir, 'libqore.so.20');
+        const versionFile = join(root, 'version.txt');
+        writeFileSync(versionFile, '3.0.0\n');
+        atomicWrite(libFile, 'L0');
+        installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n`);
+
+        const restarts: QoreInstallChangeInfo[] = [];
+        const firstCallbackStarted = deferred<void>();
+        const allowFirstCallbackToFinish = deferred<void>();
+
+        const watcher = new QoreInstallWatcher({
+            executable: qoreExec,
+            launchOptions: {shell: false, env: {PATH: process.env.PATH ?? ''}},
+            currentVersion: '3.0.0',
+            settleMs: 120,
+            onRestartReady: async info => {
+                restarts.push(info);
+                if (restarts.length === 1) {
+                    firstCallbackStarted.resolve();
+                    await allowFirstCallbackToFinish.promise;
+                }
+                return true;
+            },
+            onRestartFailed: info => {
+                assert.fail(`unexpected failure: ${formatRestartFailureMessage(info)}`);
+            },
+            deps: {
+                platform: 'linux',
+                runner: async (cmd, args, opts, timeout, sig) => {
+                    if (cmd === 'ldd') {
+                        return okProbe(`\tlibqore.so.20 => ${libFile} (0x0)\n`);
+                    }
+                    return runProbeAsync(cmd, args, opts, timeout, sig);
+                },
+            },
+        });
+
+        try {
+            assert.equal(await watcher.start(), true);
+
+            // Step 1: replace qore -> triggers restart #1
+            writeFileSync(versionFile, '3.0.1\n');
+            installStandInQore(qoreExec, `#!/bin/sh\ncat "${versionFile}"\n#1\n`);
+            await firstCallbackStarted.promise;
+
+            // Step 2: while onRestartReady #1 is still running, replace libqore (final install file!)
+            writeFileSync(versionFile, '3.0.2\n');
+            atomicWrite(libFile, 'L1-during-restart');
+            await sleep(50);
+
+            // Let restart #1 finish; watcher MUST NOT swallow L1-during-restart and MUST restart onto 3.0.2
+            allowFirstCallbackToFinish.resolve();
+            await waitFor(() => restarts.length === 2);
+            assert.equal(restarts[0].version, '3.0.1');
+            assert.equal(restarts[1].version, '3.0.2');
+
+            // Step 3: delayed write well after settleMs also triggers a clean follow-up restart
+            await sleep(200);
+            writeFileSync(versionFile, '3.0.3\n');
+            atomicWrite(libFile, 'L2-delayed');
+            await waitFor(() => restarts.length === 3);
+            assert.equal(restarts[2].version, '3.0.3');
+        } finally {
+            allowFirstCallbackToFinish.resolve();
+            watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
+            rmSync(root, {recursive: true, force: true});
+        }
+    });
+
+    it('keeps the old server and notifies once if the new Qore cannot start, then recovers when fixed', {timeout: TEST_TIMEOUT_MS}, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qore-watch-fail-'));
         const binDir = join(root, 'bin');
         const libDir = join(root, 'lib');
@@ -596,11 +919,12 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             assert.equal(failures.length, 1);
         } finally {
             watcher.dispose();
+            assert.deepEqual(watcher.getWatchedDirectories(), []);
             rmSync(root, {recursive: true, force: true});
         }
     });
 
-    it('stops watching and cancels pending restarts on dispose()', async () => {
+    it('stops watching and cancels pending restarts on dispose()', {timeout: TEST_TIMEOUT_MS}, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qore-watch-dispose-'));
         const binDir = join(root, 'bin');
         mkdirSync(binDir);
@@ -632,7 +956,6 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
         try {
             assert.equal(await watcher.start(), true);
             installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.1\n');
-            // Dispose before settle timer fires
             watcher.dispose();
             assert.deepEqual(watcher.getWatchedDirectories(), []);
             await sleep(250);
@@ -641,5 +964,209 @@ describe('QoreInstallWatcher with stand-in program and real fs.watch (no polling
             watcher.dispose();
             rmSync(root, {recursive: true, force: true});
         }
+    });
+});
+
+describe('QlsInstallRestartCoordinator (extension boundary: timeout, recovery, deactivate)', () => {
+    it('fails closed on QLS probe timeout, keeps the old server running, and warns once', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const oldClient = new FakeQLSClient();
+        const manager = createFakeManager([oldClient]);
+        const launchCfg = new QoreLaunchConfig('/usr/bin/qore');
+        await manager.startWithLaunchConfig(launchCfg);
+        assert.equal(oldClient.startCount, 1);
+
+        const warnings: string[] = [];
+        const errors: string[] = [];
+        const versions: string[] = [];
+        const coordinator = new QlsInstallRestartCoordinator({
+            qlsManager: manager,
+            launchCfg,
+            isTrusted: () => true,
+            isStillCurrent: () => true,
+            onVersionUpdated: v => versions.push(v),
+            onWarning: m => warnings.push(m),
+            onError: m => errors.push(m),
+            onLog: () => undefined,
+            probeQLS: async (): Promise<ComponentProbeResult> => ({
+                ok: false,
+                timedOut: true,
+                aborted: false,
+            }),
+        });
+
+        const info: QoreInstallChangeInfo = {
+            executable: '/usr/bin/qore',
+            resolvedExecutable: '/usr/bin/qore',
+            version: '3.0.1',
+            previousVersion: '3.0.0',
+            changedPaths: ['/usr/bin/qore'],
+        };
+
+        assert.equal(await coordinator.handleRestartReady(info), false);
+        assert.equal(oldClient.stopCount, 0, 'old server must not be stopped when QLS probe times out');
+        assert.equal(manager.started(), true);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /timed out/i);
+        assert.deepEqual(versions, []);
+        assert.deepEqual(errors, []);
+
+        // Second timeout does not spam warnings
+        assert.equal(await coordinator.handleRestartReady(info), false);
+        assert.equal(warnings.length, 1);
+        assert.equal(oldClient.stopCount, 0);
+        coordinator.dispose();
+    });
+
+    it('recovers on the next installation event after a failed QLS restart', {timeout: TEST_TIMEOUT_MS}, async () => {
+        const root = mkdtempSync(join(tmpdir(), 'qore-coord-recover-'));
+        const binDir = join(root, 'bin');
+        mkdirSync(binDir);
+        const qoreExec = join(binDir, 'qore');
+        installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.0\n');
+
+        const oldClient = new FakeQLSClient();
+        const failingClient = new FakeQLSClient(async () => {
+            throw new Error('simulated QLS start failure');
+        });
+        const recoveredClient = new FakeQLSClient();
+        const manager = createFakeManager([oldClient, failingClient, recoveredClient]);
+        const launchCfg = new QoreLaunchConfig(qoreExec, {PATH: process.env.PATH ?? ''});
+        await manager.startWithLaunchConfig(launchCfg);
+
+        const errors: string[] = [];
+        const versions: string[] = [];
+        const coordinator = new QlsInstallRestartCoordinator({
+            qlsManager: manager,
+            launchCfg,
+            isTrusted: () => true,
+            isStillCurrent: () => true,
+            onVersionUpdated: v => versions.push(v),
+            onWarning: () => undefined,
+            onError: m => errors.push(m),
+            onLog: () => undefined,
+            probeQLS: async () => ({ok: true, timedOut: false, aborted: false}),
+        });
+
+        const watcher = new QoreInstallWatcher({
+            executable: qoreExec,
+            launchOptions: launchCfg.getLaunchOptions(),
+            currentVersion: '3.0.0',
+            settleMs: 120,
+            onRestartReady: info => coordinator.handleRestartReady(info),
+            onRestartFailed: info => coordinator.handleRestartFailed(info),
+            deps: {
+                platform: 'linux',
+                runner: async (cmd, args, opts, timeout, sig) => {
+                    if (cmd === 'ldd') {
+                        return failProbe(1, 'not a dynamic executable');
+                    }
+                    return runProbeAsync(cmd, args, opts, timeout, sig);
+                },
+            },
+        });
+
+        try {
+            assert.equal(await watcher.start(), true);
+
+            // First reinstall: QLS start throws -> manager is stopped, error logged once
+            installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.1\n');
+            await waitFor(() => errors.length === 1);
+            assert.equal(oldClient.stopCount, 1);
+            assert.equal(failingClient.startCount, 1);
+            assert.equal(manager.started(), false);
+
+            // Second reinstall: coordinator MUST recover automatically even though manager.started() is false
+            installStandInQore(qoreExec, '#!/bin/sh\necho 3.0.2\n');
+            await waitFor(() => recoveredClient.startCount === 1);
+            assert.equal(manager.started(), true);
+            assert.equal(manager.languageClientReady(), true);
+            assert.equal(versions.at(-1), '3.0.2');
+        } finally {
+            coordinator.dispose();
+            watcher.dispose();
+            rmSync(root, {recursive: true, force: true});
+        }
+    });
+
+    it('aborts in-flight QLS probe and starts nothing after deactivate during probe or stop', {timeout: TEST_TIMEOUT_MS}, async () => {
+        // Case A: deactivate while probeQLS is in flight
+        const oldClientA = new FakeQLSClient();
+        const neverStartedA = new FakeQLSClient();
+        const managerA = createFakeManager([oldClientA, neverStartedA]);
+        const launchCfg = new QoreLaunchConfig('/usr/bin/qore');
+        await managerA.startWithLaunchConfig(launchCfg);
+
+        const probeStarted = deferred<void>();
+        let probeSignalAborted = false;
+        let deactivated = false;
+        const coordA = new QlsInstallRestartCoordinator({
+            qlsManager: managerA,
+            launchCfg,
+            isTrusted: () => true,
+            isStillCurrent: () => !deactivated,
+            onVersionUpdated: () => undefined,
+            onWarning: () => undefined,
+            onError: () => undefined,
+            onLog: () => undefined,
+            probeQLS: (_exec, _opts, _timeout, signal) => new Promise<ComponentProbeResult>(resolve => {
+                probeStarted.resolve();
+                signal?.addEventListener('abort', () => {
+                    probeSignalAborted = true;
+                    resolve({ok: false, timedOut: false, aborted: true});
+                }, {once: true});
+            }),
+        });
+
+        const info: QoreInstallChangeInfo = {
+            executable: '/usr/bin/qore',
+            resolvedExecutable: '/usr/bin/qore',
+            version: '3.0.1',
+            previousVersion: '3.0.0',
+            changedPaths: ['/usr/bin/qore'],
+        };
+
+        const restartPromiseA = coordA.handleRestartReady(info);
+        await probeStarted.promise;
+        deactivated = true;
+        coordA.dispose();
+        assert.equal(await restartPromiseA, false);
+        assert.equal(probeSignalAborted, true, 'dispose/deactivate must abort the in-flight QLS probe');
+        assert.equal(neverStartedA.startCount, 0);
+
+        // Case B: deactivate while qlsManager.stop() is in flight -> startWithLaunchConfig must NEVER run
+        const stopStarted = deferred<void>();
+        const allowStopToFinish = deferred<void>();
+        const oldClientB = new FakeQLSClient(
+            async () => undefined,
+            async () => {
+                stopStarted.resolve();
+                await allowStopToFinish.promise;
+            },
+        );
+        const neverStartedB = new FakeQLSClient();
+        const managerB = createFakeManager([oldClientB, neverStartedB]);
+        await managerB.startWithLaunchConfig(launchCfg);
+
+        let deactivatedB = false;
+        const coordB = new QlsInstallRestartCoordinator({
+            qlsManager: managerB,
+            launchCfg,
+            isTrusted: () => true,
+            isStillCurrent: () => !deactivatedB,
+            onVersionUpdated: () => undefined,
+            onWarning: () => undefined,
+            onError: () => undefined,
+            onLog: () => undefined,
+            probeQLS: async () => ({ok: true, timedOut: false, aborted: false}),
+        });
+
+        const restartPromiseB = coordB.handleRestartReady(info);
+        await stopStarted.promise;
+        deactivatedB = true;
+        coordB.dispose();
+        allowStopToFinish.resolve();
+        assert.equal(await restartPromiseB, false);
+        assert.equal(oldClientB.stopCount, 1);
+        assert.equal(neverStartedB.startCount, 0, 'nothing may start after deactivate');
     });
 });

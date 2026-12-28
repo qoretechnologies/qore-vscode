@@ -12,16 +12,20 @@ import {
 } from 'fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'path';
 
-import { QoreLaunchOptions } from './QoreLaunchConfig';
+import { QLSManager } from './QLSManager';
+import { QoreLaunchConfig, QoreLaunchOptions } from './QoreLaunchConfig';
 import {
+    ComponentProbeResult,
     DEFAULT_PROBE_TIMEOUT_MS,
+    probeQLSAsync,
     probeQoreExecutable,
     ProbeRunner,
     QoreExecutableProbe,
     runProbeAsync,
 } from './qoreChecks';
 
-export const DEFAULT_SETTLE_MS = 1500;
+//! Default quiet period after the last watched file change before probing and restarting QLS (10 s)
+export const DEFAULT_SETTLE_MS = 10_000;
 const LINKER_PROBE_TIMEOUT_MS = 5000;
 
 export interface FileIdentity {
@@ -153,27 +157,27 @@ export function isLibqoreFilename(name: string, platform: NodeJS.Platform = proc
 export function parseLddOutput(stdout: string): string[] {
     const results: string[] = [];
     for (const line of stdout.split(/\r?\n/)) {
-        const match = line.match(/^\s*(libqore\S*)\s*=>\s*(\S+)/);
+        const match = line.match(/^\s*(libqore\S*)\s*=>\s*(.+?)(?:\s+\(0x[0-9a-fA-F]+\))?\s*$/);
         if (!match) {
             continue;
         }
-        const target = match[2];
-        if (target && target.startsWith('/') && !results.includes(target)) {
+        const target = match[2].trim();
+        if (target && target !== 'not found' && target.startsWith('/') && !results.includes(target)) {
             results.push(target);
         }
     }
     return results;
 }
 
-//! Parses macOS `otool -L` output and returns libqore install names (absolute or @rpath/@loader_path/@executable_path)
+//! Parses macOS `otool -L` output and returns libqore install names, preserving spaces in directory paths
 export function parseOtoolLOutput(stdout: string): string[] {
     const results: string[] = [];
     for (const line of stdout.split(/\r?\n/)) {
-        const match = line.match(/^\s*(\S*libqore\S*\.dylib)\s+\(/);
+        const match = line.match(/^\s*(.+?libqore[^/]*\.dylib)\s+\(/);
         if (!match) {
             continue;
         }
-        const installName = match[1];
+        const installName = match[1].trim();
         if (installName && !results.includes(installName)) {
             results.push(installName);
         }
@@ -228,6 +232,7 @@ function splitSearchPath(value: string | undefined, pathDelimiter: string = deli
 }
 
 //! Resolves a macOS library install name (absolute, @loader_path, @executable_path, or @rpath) to a file path
+/** Checks DYLD_LIBRARY_PATH before the install name, matching dyld's search order on macOS. */
 export function resolveMacLibraryPath(
     installName: string,
     execPath: string,
@@ -247,19 +252,17 @@ export function resolveMacLibraryPath(
     }
     addDir(dirname(execPath));
 
+    // dyld checks DYLD_LIBRARY_PATH before the recorded install name (absolute, @loader_path, or @rpath)
+    const libName = basename(installName);
+    for (const dir of splitSearchPath(env?.DYLD_LIBRARY_PATH, ':')) {
+        const candidate = join(dir, libName);
+        if (fileExists(candidate)) {
+            return candidate;
+        }
+    }
+
     if (installName.startsWith('/')) {
-        if (fileExists(installName)) {
-            return installName;
-        }
-        // DYLD_LIBRARY_PATH can override an absolute install name on macOS
-        const name = basename(installName);
-        for (const dir of splitSearchPath(env?.DYLD_LIBRARY_PATH, ':')) {
-            const candidate = join(dir, name);
-            if (fileExists(candidate)) {
-                return candidate;
-            }
-        }
-        return undefined;
+        return fileExists(installName) ? installName : undefined;
     }
 
     if (installName.startsWith('@loader_path/') || installName.startsWith('@executable_path/')) {
@@ -280,9 +283,6 @@ export function resolveMacLibraryPath(
                 searchDirs.push(dir);
             }
         };
-        for (const dir of splitSearchPath(env?.DYLD_LIBRARY_PATH, ':')) {
-            addSearchDir(dir);
-        }
         for (const rpath of rpaths) {
             for (const execDir of execDirs) {
                 addSearchDir(expandMacToken(rpath, execDir));
@@ -430,6 +430,15 @@ export function resolveExecutablePath(
 function safeRealpath(filePath: string, fsDeps: QoreInstallFsDeps): string | undefined {
     try {
         return fsDeps.realpathSync(filePath);
+    } catch {
+        return undefined;
+    }
+}
+
+function safeDirStamp(dirPath: string, fsDeps: QoreInstallFsDeps): string | undefined {
+    try {
+        const st = fsDeps.statSync(dirPath, {bigint: true});
+        return `${String(st.dev)}:${String(st.ino)}:${String(st.ctimeNs)}`;
     } catch {
         return undefined;
     }
@@ -644,13 +653,80 @@ export async function discoverWatchedTargets(
     };
 }
 
-interface DirWatchEntry {
-    watcher: FSWatcher;
+interface DirSpec {
+    /** Tracked file basenames directly inside this directory */
     names: Set<string>;
+    /** Child directory names leading to a tracked leaf directory (for directory replacement/recreation) */
+    childDirs: Set<string>;
+    /** True when this directory directly holds a watched libqore library */
     isLibDir: boolean;
 }
 
+interface DirWatchEntry {
+    watcher: FSWatcher;
+    spec: DirSpec;
+    /** Recorded dev:ino:ctimeNs of the watched directory so replacement/recreation can be detected and re-armed */
+    dirStamp: string | undefined;
+}
+
+function buildDirSpecs(targets: WatchedTargets, fsDeps: QoreInstallFsDeps): Map<string, DirSpec> {
+    const dirSpecs = new Map<string, DirSpec>();
+    const getSpec = (dir: string): DirSpec => {
+        let spec = dirSpecs.get(dir);
+        if (!spec) {
+            spec = {names: new Set<string>(), childDirs: new Set<string>(), isLibDir: false};
+            dirSpecs.set(dir, spec);
+        }
+        return spec;
+    };
+
+    const addFileAndAncestors = (filePath: string, isLib: boolean) => {
+        const leafDir = dirname(filePath);
+        const leafSpec = getSpec(leafDir);
+        leafSpec.names.add(basename(filePath));
+        if (isLib) {
+            leafSpec.isLibDir = true;
+        }
+        // Walk ancestors so renaming/removing/recreating any containing directory (e.g. bin or lib)
+        // triggers a re-arm of the inner directory watches on the new inodes.
+        let child = leafDir;
+        while (true) {
+            const parent = dirname(child);
+            if (!parent || parent === child) {
+                break;
+            }
+            const childName = basename(child);
+            if (childName) {
+                getSpec(parent).childDirs.add(childName);
+            }
+            child = parent;
+        }
+    };
+
+    addFileAndAncestors(targets.resolvedExecutable, false);
+    if (targets.realExecutable && targets.realExecutable !== targets.resolvedExecutable) {
+        addFileAndAncestors(targets.realExecutable, false);
+    }
+    for (const lib of targets.libraries) {
+        addFileAndAncestors(lib, true);
+        const realLib = safeRealpath(lib, fsDeps);
+        if (realLib && realLib !== lib) {
+            addFileAndAncestors(realLib, true);
+        }
+    }
+
+    return dirSpecs;
+}
+
 //! Event-driven watcher (no polling) that restarts QLS when the qore executable or libqore is replaced
+/** Policy:
+    - Watches leaf directories and their ancestor directories so directory renames, removals, recreations,
+      and watch errors re-arm inner watches automatically (for both the executable and libqore).
+    - Waits `settleMs` (default 10 s) after the last relevant file change before probing and restarting,
+      performing at most one restart while changes continue to arrive.
+    - If a change arrives during a probe or restart, the baseline is not advanced past it and a follow-up
+      check runs once the new changes settle so no update is ever lost.
+*/
 export class QoreInstallWatcher {
     private readonly executable: string;
     private readonly launchOptions: QoreLaunchOptions;
@@ -675,6 +751,7 @@ export class QoreInstallWatcher {
     ) => Promise<WatchedTargets | undefined>;
 
     private targets: WatchedTargets | undefined;
+    private dirSpecs = new Map<string, DirSpec>();
     private baseline = new Map<string, FileIdentity>();
     private readonly dirWatches = new Map<string, DirWatchEntry>();
     private settleTimer: NodeJS.Timeout | undefined;
@@ -732,7 +809,10 @@ export class QoreInstallWatcher {
         if (this.disposed || controller.signal.aborted || !targets) {
             return false;
         }
-        this.installWatches(targets);
+        this.targets = targets;
+        this.baseline = captureSnapshot(targets.trackedPaths, this.fsDeps);
+        this.dirSpecs = buildDirSpecs(targets, this.fsDeps);
+        this.syncWatches();
         this.log(
             `Watching Qore installation for changes: executable=${targets.resolvedExecutable}`
             + (targets.libraries.length > 0 ? `, libraries=[${targets.libraries.join(', ')}]` : ''),
@@ -740,81 +820,122 @@ export class QoreInstallWatcher {
         return true;
     }
 
-    private installWatches(targets: WatchedTargets): void {
-        this.closeWatches();
-        this.targets = targets;
-        this.baseline = captureSnapshot(targets.trackedPaths, this.fsDeps);
+    //! Re-arms watches for any missing, errored, replaced, or force-reopened directories without altering `baseline`
+    private syncWatches(forceReopenPrefix?: string): void {
+        if (this.disposed) {
+            return;
+        }
+        // Remove watches for directories that are no longer in dirSpecs
+        for (const [dir, entry] of [...this.dirWatches.entries()]) {
+            if (!this.dirSpecs.has(dir)) {
+                this.closeWatchEntry(dir, entry);
+            }
+        }
 
-        const dirSpecs = new Map<string, {names: Set<string>; isLibDir: boolean}>();
-        const addSpec = (filePath: string, isLib: boolean) => {
-            const dir = dirname(filePath);
-            const name = basename(filePath);
-            let spec = dirSpecs.get(dir);
-            if (!spec) {
-                spec = {names: new Set<string>(), isLibDir: false};
-                dirSpecs.set(dir, spec);
+        const shouldForceReopen = (dir: string): boolean => {
+            if (!forceReopenPrefix) {
+                return false;
             }
-            spec.names.add(name);
-            if (isLib) {
-                spec.isLibDir = true;
-            }
+            return dir === forceReopenPrefix || dir.startsWith(`${forceReopenPrefix}${sep}`);
         };
 
-        addSpec(targets.resolvedExecutable, false);
-        if (targets.realExecutable && targets.realExecutable !== targets.resolvedExecutable) {
-            addSpec(targets.realExecutable, false);
-        }
-        for (const lib of targets.libraries) {
-            addSpec(lib, true);
-            const realLib = safeRealpath(lib, this.fsDeps);
-            if (realLib && realLib !== lib) {
-                addSpec(realLib, true);
+        // Open or re-open watches for every directory in dirSpecs whose stamp changed, that was missing,
+        // or whose parent reported a rename/remove/recreate (important when rmdir+mkdir recycles an inode).
+        for (const [dir, spec] of this.dirSpecs) {
+            const currentStamp = safeDirStamp(dir, this.fsDeps);
+            const existing = this.dirWatches.get(dir);
+            if (!currentStamp) {
+                if (existing) {
+                    this.closeWatchEntry(dir, existing);
+                }
+                continue;
             }
-        }
-
-        for (const [dir, spec] of dirSpecs) {
-            try {
-                const watcher = this.fsDeps.watch(dir, {persistent: false}, (_eventType, rawFilename) => {
-                    const filename = rawFilename === null || rawFilename === undefined
-                        ? null
-                        : Buffer.isBuffer(rawFilename)
-                            ? rawFilename.toString('utf8')
-                            : String(rawFilename);
-                    this.handleFsEvent(dir, filename);
-                });
-                watcher.on('error', err => {
-                    this.log(`File watch error on '${dir}': ${String(err)}`);
-                });
-                this.dirWatches.set(dir, {
-                    watcher,
-                    names: spec.names,
-                    isLibDir: spec.isLibDir,
-                });
-            } catch (err) {
-                this.log(`Failed to watch directory '${dir}': ${String(err)}`);
+            if (existing && existing.dirStamp === currentStamp && !shouldForceReopen(dir)) {
+                existing.spec = spec;
+                continue;
             }
+            if (existing) {
+                this.closeWatchEntry(dir, existing);
+            }
+            this.openDirWatch(dir, spec, currentStamp);
         }
     }
 
-    private isRelevantEvent(dir: string, filename: string | null): boolean {
+    private openDirWatch(dir: string, spec: DirSpec, dirStamp: string): void {
+        try {
+            const watcher = this.fsDeps.watch(dir, {persistent: false}, (_eventType, rawFilename) => {
+                const filename = rawFilename === null || rawFilename === undefined
+                    ? null
+                    : Buffer.isBuffer(rawFilename)
+                        ? rawFilename.toString('utf8')
+                        : String(rawFilename);
+                this.handleFsEvent(dir, filename);
+            });
+            const entry: DirWatchEntry = {watcher, spec, dirStamp};
+            watcher.on('error', err => {
+                this.log(`File watch error on '${dir}': ${String(err)}`);
+                if (this.dirWatches.get(dir) === entry) {
+                    this.closeWatchEntry(dir, entry);
+                }
+                if (!this.disposed) {
+                    this.syncWatches();
+                    this.markRelevantChange();
+                }
+            });
+            this.dirWatches.set(dir, entry);
+        } catch (err) {
+            this.log(`Failed to watch directory '${dir}': ${String(err)}`);
+        }
+    }
+
+    private closeWatchEntry(dir: string, entry: DirWatchEntry): void {
+        this.dirWatches.delete(dir);
+        try {
+            entry.watcher.close();
+        } catch {
+            // ignore close errors
+        }
+    }
+
+    private classifyEvent(dir: string, filename: string | null): 'none' | 'file' | 'directory' {
         const entry = this.dirWatches.get(dir);
         if (!entry) {
-            return false;
+            return 'none';
         }
+        const {spec} = entry;
         if (filename === null) {
-            return true;
+            return spec.childDirs.size > 0 ? 'directory' : 'file';
         }
-        if (entry.names.has(filename)) {
-            return true;
+        if (spec.childDirs.has(filename)) {
+            return 'directory';
         }
-        if (entry.isLibDir && isLibqoreFilename(filename, this.platform)) {
-            return true;
+        if (spec.names.has(filename)) {
+            return 'file';
         }
-        return false;
+        if (spec.isLibDir && isLibqoreFilename(filename, this.platform)) {
+            return 'file';
+        }
+        return 'none';
     }
 
     private handleFsEvent(dir: string, filename: string | null): void {
-        if (this.disposed || !this.isRelevantEvent(dir, filename)) {
+        if (this.disposed) {
+            return;
+        }
+        const kind = this.classifyEvent(dir, filename);
+        if (kind === 'none') {
+            return;
+        }
+        if (kind === 'directory') {
+            // A parent directory event for a watched child directory (rename/remove/recreate):
+            // force-reopen inner watches on the affected subtree even if the filesystem recycled the inode.
+            this.syncWatches(filename !== null ? join(dir, filename) : dir);
+        }
+        this.markRelevantChange();
+    }
+
+    private markRelevantChange(): void {
+        if (this.disposed) {
             return;
         }
         ++this.eventEpoch;
@@ -855,6 +976,9 @@ export class QoreInstallWatcher {
         this.checking = true;
         this.pendingRecheck = false;
         try {
+            // Re-arm any directory watches whose directory was replaced before or during the settle window
+            this.syncWatches();
+
             const currentTargets = this.targets;
             const beforeProbe = captureSnapshot(currentTargets.trackedPaths, this.fsDeps);
             const changedPaths = findChangedPaths(this.baseline, beforeProbe);
@@ -899,6 +1023,8 @@ export class QoreInstallWatcher {
                 return;
             }
 
+            // Record the exact file state that the server is being restarted onto before invoking onRestartReady
+            const restartedBaseline = afterProbe;
             const restarted = await this.onRestartReady({
                 executable: this.executable,
                 resolvedExecutable: currentTargets.resolvedExecutable,
@@ -916,10 +1042,54 @@ export class QoreInstallWatcher {
 
             this.failureNotified = false;
             this.currentVersion = probe.version;
-            // Re-discover and re-arm watches in case the new installation uses a new realpath or libqore SONAME
+
+            // Re-discover targets (e.g., new realpath or new libqore SONAME) and re-arm directory watches.
+            // Never drop previously known library paths if the library directory is transiently empty/missing
+            // while another installation step is in flight.
             const refreshed = await this.discoverTargets(this.executable, this.launchOptions, this.startAbort?.signal);
-            if (!this.disposed) {
-                this.installWatches(refreshed ?? currentTargets);
+            if (this.disposed) {
+                return;
+            }
+            let nextTargets: WatchedTargets;
+            if (!refreshed) {
+                nextTargets = currentTargets;
+            } else if (refreshed.libraries.length === 0 && currentTargets.libraries.length > 0) {
+                const mergedTracked = [...refreshed.trackedPaths];
+                for (const p of currentTargets.trackedPaths) {
+                    if (!mergedTracked.includes(p)) {
+                        mergedTracked.push(p);
+                    }
+                }
+                nextTargets = {
+                    ...refreshed,
+                    libraries: [...currentTargets.libraries],
+                    trackedPaths: mergedTracked,
+                };
+            } else {
+                nextTargets = refreshed;
+            }
+
+            // CRITICAL: if any watch event arrived during onRestartReady/discoverTargets OR any tracked file
+            // changed since afterProbe (or discoverTargets saw a transiently missing executable), do NOT advance
+            // baseline to the newer post-restart files; keep restartedBaseline and schedule a follow-up check
+            // so no change during restart is ever lost.
+            const changedDuringRestart = !refreshed
+                || this.eventEpoch !== scheduledEpoch
+                || findChangedPaths(restartedBaseline, captureSnapshot(currentTargets.trackedPaths, this.fsDeps)).length > 0;
+
+            this.targets = nextTargets;
+            this.dirSpecs = buildDirSpecs(nextTargets, this.fsDeps);
+            this.syncWatches();
+
+            if (changedDuringRestart) {
+                const preservedBaseline = new Map<string, FileIdentity>();
+                for (const p of nextTargets.trackedPaths) {
+                    preservedBaseline.set(p, restartedBaseline.get(p) ?? {path: p, exists: false});
+                }
+                this.baseline = preservedBaseline;
+                this.pendingRecheck = true;
+            } else {
+                this.baseline = captureSnapshot(nextTargets.trackedPaths, this.fsDeps);
             }
         } catch (err) {
             this.log(`Error handling Qore installation change: ${String(err)}`);
@@ -933,12 +1103,8 @@ export class QoreInstallWatcher {
     }
 
     private closeWatches(): void {
-        for (const entry of this.dirWatches.values()) {
-            try {
-                entry.watcher.close();
-            } catch {
-                // ignore close errors
-            }
+        for (const [dir, entry] of [...this.dirWatches.entries()]) {
+            this.closeWatchEntry(dir, entry);
         }
         this.dirWatches.clear();
     }
@@ -955,5 +1121,150 @@ export class QoreInstallWatcher {
         this.probeAbort?.abort();
         this.probeAbort = undefined;
         this.closeWatches();
+    }
+}
+
+export interface QlsRestartCoordinatorOptions {
+    qlsManager: Pick<QLSManager, 'started' | 'stop' | 'startWithLaunchConfig'>;
+    launchCfg: QoreLaunchConfig;
+    isTrusted: () => boolean;
+    isStillCurrent: () => boolean;
+    onVersionUpdated: (version: string) => void;
+    onAfterRestart?: () => void;
+    onWarning: (message: string) => void;
+    onError: (message: string) => void;
+    onLog: (message: string) => void;
+    probeQLS?: (
+        qoreExec: string,
+        launchOptions: QoreLaunchOptions,
+        timeoutMs: number,
+        signal?: AbortSignal,
+    ) => Promise<ComponentProbeResult>;
+    probeTimeoutMs?: number;
+}
+
+//! Coordinates safe QLS restarts at the extension boundary (fail-closed QLS probe, recovery after failed start, abort on deactivate)
+export class QlsInstallRestartCoordinator {
+    private readonly options: QlsRestartCoordinatorOptions;
+    private readonly probeQLS: (
+        qoreExec: string,
+        launchOptions: QoreLaunchOptions,
+        timeoutMs: number,
+        signal?: AbortSignal,
+    ) => Promise<ComponentProbeResult>;
+    private readonly probeTimeoutMs: number;
+    private active = true;
+    private warningShown = false;
+    private startFailedPendingRecovery = false;
+    private restartAbort: AbortController | undefined;
+
+    constructor(options: QlsRestartCoordinatorOptions) {
+        this.options = options;
+        this.probeQLS = options.probeQLS
+            ?? ((exec, launchOpts, timeout, sig) => probeQLSAsync(exec, launchOpts, timeout, sig));
+        this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    }
+
+    private canProceed(): boolean {
+        return this.active && this.options.isTrusted() && this.options.isStillCurrent();
+    }
+
+    async handleRestartReady(info: QoreInstallChangeInfo): Promise<boolean> {
+        if (!this.canProceed()) {
+            return false;
+        }
+        if (!this.options.qlsManager.started() && !this.startFailedPendingRecovery) {
+            return false;
+        }
+
+        this.restartAbort?.abort();
+        const controller = new AbortController();
+        this.restartAbort = controller;
+
+        let qlsProbe: ComponentProbeResult;
+        try {
+            qlsProbe = await this.probeQLS(
+                this.options.launchCfg.getQoreExec(),
+                this.options.launchCfg.getLaunchOptions(),
+                this.probeTimeoutMs,
+                controller.signal,
+            );
+        } finally {
+            if (this.restartAbort === controller) {
+                this.restartAbort = undefined;
+            }
+        }
+
+        if (controller.signal.aborted || qlsProbe.aborted || !this.canProceed()) {
+            return false;
+        }
+        if (!this.options.qlsManager.started() && !this.startFailedPendingRecovery) {
+            return false;
+        }
+
+        // Fail closed on ANY QLS probe failure, including timeout: keep the existing server running
+        if (!qlsProbe.ok) {
+            if (!this.warningShown) {
+                this.warningShown = true;
+                const reason = qlsProbe.timedOut
+                    ? 'the QLS module check timed out'
+                    : 'the QLS module could not load';
+                this.options.onWarning(
+                    `Qore installation changed to ${info.version} at '${info.resolvedExecutable}', `
+                    + `but ${reason}. Keeping the existing Qore Language Server running.`,
+                );
+            }
+            return false;
+        }
+
+        this.options.onLog(
+            `Qore installation changed (${info.previousVersion ?? 'unknown'} -> ${info.version}); `
+            + 'restarting Qore Language Server.',
+        );
+
+        try {
+            await this.options.qlsManager.stop();
+        } catch (error) {
+            this.options.onLog(`Error stopping previous QLS during restart: ${String(error)}`);
+        }
+
+        // Re-check after async stop(): if deactivated or superseded during stop(), nothing starts
+        if (!this.canProceed()) {
+            return false;
+        }
+
+        try {
+            this.options.onVersionUpdated(info.version);
+            await this.options.qlsManager.startWithLaunchConfig(this.options.launchCfg);
+            this.startFailedPendingRecovery = false;
+            this.warningShown = false;
+            this.options.onAfterRestart?.();
+            return true;
+        } catch (error) {
+            // Allow the next installation event (or manual Restart Language Server) to recover
+            this.startFailedPendingRecovery = true;
+            if (!this.warningShown) {
+                this.warningShown = true;
+                this.options.onError(`Failed to restart QLS after Qore installation change: ${String(error)}`);
+            }
+            this.options.onAfterRestart?.();
+            return false;
+        }
+    }
+
+    handleRestartFailed(info: QoreInstallFailureInfo): void {
+        if (!this.canProceed()) {
+            return;
+        }
+        if (!this.warningShown) {
+            this.warningShown = true;
+            this.options.onWarning(formatRestartFailureMessage(info));
+        }
+    }
+
+    dispose(): void {
+        this.active = false;
+        this.restartAbort?.abort();
+        this.restartAbort = undefined;
     }
 }

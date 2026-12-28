@@ -77,7 +77,7 @@ import {
     QoreInstallIssue,
 } from './qoreDiscovery';
 import {
-    formatRestartFailureMessage,
+    QlsInstallRestartCoordinator,
     QoreInstallWatcher,
 } from './qoreInstallWatch';
 import * as msg from './qore_message';
@@ -105,7 +105,8 @@ let pendingInstallIssue: QoreInstallIssue | undefined = undefined;
 let lastInstallIssue: QoreInstallIssue | undefined = undefined;
 let statusBarItem: StatusBarItem | undefined = undefined;
 let qoreInstallWatcher: QoreInstallWatcher | undefined = undefined;
-let installRestartWarningShown: boolean = false;
+let qoreInstallRestartCoordinator: QlsInstallRestartCoordinator | undefined = undefined;
+let extensionDeactivated: boolean = false;
 
 /*
     Fallback connection value passed between AskForConnection and AskForProgram
@@ -531,9 +532,10 @@ async function refreshDebuggerAvailability(parentSignal?: AbortSignal): Promise<
 }
 
 function stopInstallWatcher(): void {
+    qoreInstallRestartCoordinator?.dispose();
+    qoreInstallRestartCoordinator = undefined;
     qoreInstallWatcher?.dispose();
     qoreInstallWatcher = undefined;
-    installRestartWarningShown = false;
 }
 
 function startInstallWatcher(
@@ -543,67 +545,44 @@ function startInstallWatcher(
     expectedQlsGen: number,
 ): void {
     stopInstallWatcher();
+    if (extensionDeactivated) {
+        return;
+    }
+    const coordinator = new QlsInstallRestartCoordinator({
+        qlsManager,
+        launchCfg,
+        isTrusted: () => workspace.isTrusted,
+        isStillCurrent: () => !extensionDeactivated
+            && expectedGen === probeGeneration
+            && expectedQlsGen === qlsGeneration,
+        onVersionUpdated: newVersion => {
+            qoreVersion = newVersion;
+        },
+        onAfterRestart: () => {
+            if (!extensionDeactivated && expectedGen === probeGeneration && expectedQlsGen === qlsGeneration) {
+                void refreshDebuggerAvailability().then(() => updateStatusBar()).catch(() => undefined);
+            }
+            updateStatusBar();
+        },
+        onWarning: message => msg.warning(message),
+        onError: message => msg.error(message),
+        onLog: message => msg.logPlusConsole(message),
+    });
     const watcher = new QoreInstallWatcher({
         executable: launchCfg.getQoreExec(),
         launchOptions: launchCfg.getLaunchOptions(),
         currentVersion: version,
         log: message => msg.logPlusConsole(message),
-        onRestartReady: async info => {
-            if (!workspace.isTrusted || !qlsManager.started()
-                    || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
-                return false;
-            }
-            const qlsProbe = await probeQLSAsync(
-                launchCfg.getQoreExec(),
-                launchCfg.getLaunchOptions(),
-                DEFAULT_PROBE_TIMEOUT_MS,
-            );
-            if (!workspace.isTrusted || !qlsManager.started()
-                    || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
-                return false;
-            }
-            if (!qlsProbe.ok && !qlsProbe.timedOut) {
-                if (!installRestartWarningShown) {
-                    installRestartWarningShown = true;
-                    msg.warning(
-                        `Qore installation changed to ${info.version} at '${info.resolvedExecutable}', `
-                        + 'but the QLS module could not load. Keeping the existing Qore Language Server running.',
-                    );
-                }
-                return false;
-            }
-            installRestartWarningShown = false;
-            msg.logPlusConsole(
-                `Qore installation changed (${info.previousVersion ?? 'unknown'} -> ${info.version}); `
-                + 'restarting Qore Language Server.',
-            );
-            try {
-                await qlsManager.stop();
-                if (!workspace.isTrusted || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
-                    return false;
-                }
-                qoreVersion = info.version;
-                await qlsManager.startWithLaunchConfig(launchCfg);
-                void refreshDebuggerAvailability().then(() => updateStatusBar()).catch(() => undefined);
-                updateStatusBar();
-                return true;
-            } catch (error) {
-                msg.error(`Failed to restart QLS after Qore installation change: ${String(error)}`);
-                updateStatusBar();
-                return false;
-            }
-        },
-        onRestartFailed: info => {
-            if (!installRestartWarningShown) {
-                installRestartWarningShown = true;
-                msg.warning(formatRestartFailureMessage(info));
-            }
-        },
+        onRestartReady: info => coordinator.handleRestartReady(info),
+        onRestartFailed: info => coordinator.handleRestartFailed(info),
     });
+    qoreInstallRestartCoordinator = coordinator;
     qoreInstallWatcher = watcher;
     void watcher.start().then(() => {
-        if (qoreInstallWatcher !== watcher || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
+        if (extensionDeactivated || qoreInstallWatcher !== watcher
+                || expectedGen !== probeGeneration || expectedQlsGen !== qlsGeneration) {
             watcher.dispose();
+            coordinator.dispose();
         }
     }).catch(err => {
         msg.logPlusConsole(`Failed to start Qore installation watcher: ${String(err)}`);
@@ -614,6 +593,9 @@ async function initializeQoreEnvironment(
     context: ExtensionContext,
     options: {useQLS?: boolean; explicit?: boolean; stopFirst?: boolean} = {},
 ): Promise<void> {
+    if (extensionDeactivated) {
+        return;
+    }
     if (options.stopFirst) {
         stopInstallWatcher();
         qlsProbeAbort?.abort();
@@ -1011,6 +993,7 @@ function getExportApi() {
 }
 
 export async function activate(context: ExtensionContext) {
+    extensionDeactivated = false;
     extensionPathGlobal = context.extensionPath;
     setLocale();
 
@@ -1066,6 +1049,10 @@ export async function activate(context: ExtensionContext) {
 
 // called when the extension is deactivated
 export function deactivate() {
+    extensionDeactivated = true;
+    ++probeGeneration;
+    ++qlsGeneration;
+    ++debuggerProbeGeneration;
     stopInstallWatcher();
     activeProbeAbort?.abort();
     qlsProbeAbort?.abort();
