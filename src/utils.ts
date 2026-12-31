@@ -1,112 +1,74 @@
-import { execSync } from 'child_process';
-import { createWriteStream, existsSync, unlink } from 'fs-extra';
-import { delimiter, isAbsolute, join } from 'path';
-import * as msg from './qore_message';
+/* utils.ts Copyright 2026 Qore Technologies, s.r.o. */
 
-export function compareVersion(v1, v2) {
-    if ((typeof v1 !== 'string') || (typeof v2 !== 'string')) {
-        return undefined;
-    }
-    v1 = v1.split('.');
-    v2 = v2.split('.');
-    const k = Math.min(v1.length, v2.length);
-    for (let i = 0; i < k; ++ i) {
-        v1[i] = parseInt(v1[i], 10);
-        v2[i] = parseInt(v2[i], 10);
-        if (v1[i] > v2[i]) {
-            return 1;
+import { existsSync, realpathSync } from 'fs';
+import { delimiter, dirname, isAbsolute, join, sep } from 'path';
+
+//! Returns the path of a file found in the directories of the given search path, or undefined
+function findInPath(name: string, searchPath: string | undefined): string | undefined {
+    for (const dir of (searchPath || "").split(delimiter)) {
+        if (!dir) {
+            continue;
         }
-        if (v1[i] < v2[i]) {
-            return -1;
+        const path = join(dir, name);
+        if (existsSync(path)) {
+            return path;
         }
     }
-    return v1.length == v2.length ? 0: (v1.length < v2.length ? -1 : 1);
+    return undefined;
 }
 
-export function findScript(extensionPath: string, scriptName: string): string {
+//! Returns the directories of the Qore installation of the given Qore executable
+/** The directory of the executable, as configured or found in the search path, and the directory that it resolves
+    to when it is a symbolic link; scripts installed with the executable belong to the same installation
+*/
+export function getQoreExecDirs(qoreExec: string | undefined, searchPath: string | undefined): string[] {
+    if (!qoreExec) {
+        return [];
+    }
+    const exec = isAbsolute(qoreExec) || qoreExec.includes(sep) ? qoreExec : findInPath(qoreExec, searchPath);
+    if (!exec || !existsSync(exec)) {
+        return [];
+    }
+    const dirs = [dirname(exec)];
+    try {
+        const resolved = dirname(realpathSync(exec));
+        if (!dirs.includes(resolved)) {
+            dirs.push(resolved);
+        }
+    } catch {
+        // the executable cannot be resolved; its directory as given is used
+    }
+    return dirs;
+}
+
+//! Returns the path of a script of the extension or of the Qore installation
+/** The script is searched for:
+    - in the directory of the extension
+    - in the directories of the configured Qore executable, so that a script of the same installation as the
+      executable is used, also when another installation's directory comes first in the search path
+    - in the search path
+
+    @param extensionPath the directory of the extension
+    @param scriptName the name or the absolute path of the script
+    @param qoreExec the configured Qore executable
+    @param searchPath the search path, PATH by default
+
+    @return the path of the script, or its name if it is not found
+*/
+export function findScript(extensionPath: string, scriptName: string, qoreExec?: string,
+        searchPath: string | undefined = process.env.PATH): string {
     if (isAbsolute(scriptName)) {
         return scriptName;
     }
-    // try extension directory
-    let s = join(extensionPath, scriptName);
+    const s = join(extensionPath, scriptName);
     if (existsSync(s)) {
         return s;
     }
-    // try PATH environment variable
-    const pathArr = (process.env.PATH || "").split(delimiter);
-    for (let p of pathArr) {
-        s = join(p, scriptName);
-        if (existsSync(s)) {
-            return s;
+    for (const dir of getQoreExecDirs(qoreExec, searchPath)) {
+        const path = join(dir, scriptName);
+        if (existsSync(path)) {
+            return path;
         }
     }
-    return scriptName;
-}
-
-//! open an URL in the browser
-export function openInBrowser(url: string) {
-    // open it in external tool - system should find appropriate handlers for schemas
-    // vscode.commands.executeCommand('vscode.open', vscode.Uri.parse(url));
-    let executable: string;
-    switch (process.platform) {
-        case 'aix':
-        case 'freebsd':
-        case 'linux':
-        case 'openbsd':
-        case 'sunos':
-            executable = 'xdg-open';
-            break;
-        case 'darwin':
-            executable = 'open';
-            break;
-        case 'win32':
-            executable = 'start';
-            break;
-        default:
-            executable = '';
-    }
-    const command: string = executable + ' ' + url;
-    try {
-        execSync(command);
-    } catch (e) {
-        msg.logPlusConsole('Error: ' + e);
-    }
-}
-
-export function downloadFile(uri: string, dest: string, onSuccess, onError) {
-    const url = require('url');
-    const https = require('https');
-    const http = require('http');
-
-    let protocol = url.parse(uri).protocol.slice(0, -1);
-    let file = createWriteStream(dest);
-
-    let localOnError = function(error) {
-        msg.logPlusConsole("error: " + error);
-        unlink(dest, err => { onError(err); }); // Delete the file async. (But we don't check the result)
-        onError(error);
-    };
-
-    let dloadFunc = function(response) {
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-            file.on('error', localOnError);
-            file.on('finish', function() {
-                //msg.logPlusConsole("Download success");
-                file.end();  // close() is async, call cb after close completes.
-                onSuccess();
-            });
-            response.pipe(file);
-        } else if (response.headers.location) { // handle redirect
-            downloadFile(response.headers.location, dest, onSuccess, onError);
-        } else {
-            localOnError(new Error("Server error: " + response));
-        }
-    };
-
-    if (protocol == "https") {
-        https.get(uri, dloadFunc).on('error', localOnError);
-    }
-    else if (protocol == "http") {
-        http.get(uri, dloadFunc).on('error', localOnError);
-    }
+    return findInPath(scriptName, searchPath) ?? scriptName;
 }

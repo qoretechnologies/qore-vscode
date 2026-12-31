@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.9.1
+
+- Adds the **Qore: Restart Language Server** command (`qore-vscode.restartQLS`) to restart QLS on demand (#50).
+- Watches the active `qore` executable and its `libqore` shared library (including symbolic links and parent
+  directories) via file-system watches with no polling, and automatically restarts QLS once changes settle (10 s
+  quiet window) and the new Qore starts and loads QLS cleanly; if the new Qore cannot start or times out, the
+  existing language server stays running and a single warning is shown (#50).
+
+## 0.9.0 (Qore 3.0 release)
+
+- Requires Qore 3.0 or newer and validates the configured interpreter version asynchronously without blocking
+  extension-host activation.
+- Automatically probes standard install directories (`/opt/homebrew/bin/qore`, `/usr/local/bin/qore`,
+  `/usr/bin/qore`) when `qore.executable` is left at `'qore'` and `PATH` has no Qore 3.0+ binary.
+- Distinguishes missing Qore, Qore 2.x upgrades, missing `QLS` (`qore-stdlib`), and missing `qdbg-vsc-adapter`
+  (`qore-debug-tools`), with actionable prompts to open `https://qore.org/install/` or select an executable.
+- Declares `extensionKind: ["workspace"]` and limited Workspace Trust support (`capabilities.untrustedWorkspaces`)
+  so Restricted Mode keeps syntax highlighting without spawning external processes.
+- Adds a Qore status bar item and quick menu, `Restart Qore Language Server (QLS)`, `Qore: Show Environment &
+  Diagnostics`, `Qore: Run Current Qore File` (with `--enable-debug` for `.qtest` files), `Qore: Debug Current
+  Qore File`, `Qore: Select Qore Executable...`, and `Qore: Install Qore 3.0...` commands.
+- Adds `qore.diagnostics` (`"qore"` or `"syntax"`), `qore.moduleDir`, `qore.env`, and launch `cwd`/`env`
+  settings, plus `hashdecl`, `const`, `qtest`, and `module` snippets.
+- Fixes `AskForFilename` and `AskForProgram` debug prompts (returning workspace file paths and remote
+  program IDs, and cancelling cleanly), reconfigures the debugger live on `qore.executable` /
+  `qore.debugAdapter` changes, logs the debug adapter command in a short form, and implies verbosity 1 when
+  `logFilename` is set.
+- Removes the unimplemented `programExplorer` debug view, fixes locale loading (`vscode.env.language`), and
+  broadens `#!` shebang detection.
+- Adds GitHub Actions CI (`npm test`, `npm run lint`, `npm run package`).
+- Migrated from the bundled `qls` submodule to Qore's integrated `QLS` module, including its integrated
+  `astparser` dependency.
+- Launches `QLS::QLSServer` with the configured Qore interpreter directly, without a shell or a separate
+  PATH-selected wrapper.
+- Makes language-client startup, readiness, shutdown, API requests, and configuration restarts deterministic.
+- Uses LSP notifications and canonical URIs for synthetic document-symbol requests.
+- Adds `.qr` and synchronizes all 16 Qore/Qorus source extensions with QLS and astparser.
+- Adds Qore 3 syntax highlighting and snippets for enums, typedefs, character and buffer types, Unicode
+  escapes, streaming operators, `@assert`, and `@debug`.
+- Updates the Node 24 build/test/package toolchain and adds unit and live Qore 3/QLS integration coverage.
+- Removes the obsolete Qore 1.16 packaged-runtime installer.
+- Registers the `qls.showReferences` command used by QLS reference-count code lenses (#36).
+- The `getDocumentSymbols()` API closes documents that it opens in QLS and queries documents open in the editor
+  directly, so QLS does not keep their syntax trees (#37).
+- Adds the `qore.index.excludeDirs`, `qore.index.maxFileSize` and `qore.index.treeCacheSize` settings, sent to QLS
+  as initialization options (#40).
+- Declares the QLS `documentation` semantic token modifier (#46).
+- Adds word, indentation, doc-comment continuation, folding-region and bracket-colorization rules, and does not
+  auto-close quotes in strings and comments (#47).
+- Activates when the workspace contains Qore source files (#48).
+- Unit test scripts run on Node 24; adds `.nvmrc`.
+- A launched program runs until it reaches a breakpoint, as in other debuggers; the `stopOnEntry` launch setting,
+  which the Qore 3.0 debug adapter supports, stops it at its first statement.
+- The debug adapter of the Qore installation of `qore.executable` is used before one found in `PATH`, such as the copy
+  of another installation.
+- When a thread stops, all threads stop, and `Continue` continues them all; the `stopAllThreads` launch and attach
+  setting set to `false` stops only the thread that stops.
+
 ## 0.8.4
 
 - fixed bugs when there were UNIX socket files in directories to be scanned

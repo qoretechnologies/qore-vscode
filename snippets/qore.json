@@ -97,8 +97,85 @@
         "prefix": "foreach",
         "description": "qore foreach",
         "body": [
-            "foreach my auto ${1:i} in (${2:a_list}) {",
+            "foreach auto ${1:i} in (${2:a_list}) {",
             "    ${3}",
+            "}"
+        ]
+    },
+    "qore_enum": {
+        "prefix": "enum",
+        "description": "Qore enum",
+        "body": [
+            "enum ${1:Status} {",
+            "    ${2:Ready},",
+            "    ${3:Complete},",
+            "}"
+        ]
+    },
+    "qore_typedef": {
+        "prefix": "typedef",
+        "description": "Qore type alias",
+        "body": "typedef ${1:int} ${2:UserId};"
+    },
+    "qore_hashdecl": {
+        "prefix": "hashdecl",
+        "description": "Qore typed hash declaration",
+        "body": [
+            "hashdecl ${1:MyRecord} {",
+            "    ${2:string} ${3:name};",
+            "}"
+        ]
+    },
+    "qore_const": {
+        "prefix": "const",
+        "description": "Qore constant",
+        "body": "const ${1:MyConst} = ${2:value};"
+    },
+    "qore_qtest": {
+        "prefix": "qtest",
+        "description": "QUnit test class skeleton",
+        "body": [
+            "#!/usr/bin/env qore",
+            "",
+            "%requires QUnit",
+            "",
+            "%exec-class ${1:MyTest}",
+            "",
+            "class ${1:MyTest} inherits QUnit::Test {",
+            "    constructor() : Test(\"${1:MyTest}\", \"1.0\") {",
+            "        addTestCase(\"${2:basic test}\", \\\\${3:basicTest}());",
+            "        set_return_value(main());",
+            "    }",
+            "",
+            "    private ${3:basicTest}() {",
+            "        assertEq(${4:expected}, ${5:actual});",
+            "    }",
+            "}"
+        ]
+    },
+    "qore_module": {
+        "prefix": "module",
+        "description": "Qore user module header",
+        "body": [
+            "module ${1:MyModule} {",
+            "    version = \"${2:1.0}\";",
+            "    desc = \"${3:Module description}\";",
+            "    author = \"${4:Author}\";",
+            "    license = \"MIT\";",
+            "}"
+        ]
+    },
+    "qore_assert": {
+        "prefix": "@assert",
+        "description": "Qore debug assertion",
+        "body": "@assert(${1:condition}, \"${2:assertion failed}\");"
+    },
+    "qore_debug": {
+        "prefix": "@debug",
+        "description": "Qore debug-only block",
+        "body": [
+            "@debug {",
+            "    ${1}",
             "}"
         ]
     },
